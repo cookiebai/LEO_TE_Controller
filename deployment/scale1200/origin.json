@@ -1,0 +1,17 @@
+{
+  "origin": "20261121_controlfix",
+  "sha256": {
+    "deploy.py": "84d78e8b58e26c75dc1e7ba6fc5ded1f6715b2cebd45633cc34be474ff0b0d87",
+    "control_ospf.py": "294d89f8df2531e450b3521879b41152dbf5b69ff711f9b5758f94d034e32ada",
+    "fib_admission.py": "0c57230e8586edc5a115b3041bfc23168cd78dc917d34e15007a15752a68f88b",
+    "finish_admission.py": "1be0904b4cf84a1de7eb6db59090e974dba7a82f2089e1229bef06f4c3016617",
+    "validate_and_measure.py": "b8681251048b7547034470becd30045a3001523119534ef7c9363d24ce411a42",
+    "supervise.py": "86752c7da6315578ac1da8c566299293ce859e561ee4e15b4bb89092d94a2f81",
+    "cleanup.py": "5969be1ed9ec84c6ad4847bce3303dec24e5de00265603efa66dcbc21da7dd4a",
+    "guard.py": "5577f7b834fdab0e8f6a02ae7e215c882109265b88345c1f8a8d60becaf00b70",
+    "monitor.py": "63f9665ed3cdda446a58bb399fafd7fe81fa23c6f82df2be4cfa92b22759603f",
+    "diagnose.py": "595597d9445724648f6a36d95ad4a5809815596f3a7e78880d7941f93058233e",
+    "redis_archive.py": "e181d2e2af07b9baadac7fd21a7d4ba7e945172be35f60d576a4d34889c73d5b"
+  },
+  "note": "Frozen local backend from completed1200 trial. New orchestration changes require full hardware-qualified validation."
+}

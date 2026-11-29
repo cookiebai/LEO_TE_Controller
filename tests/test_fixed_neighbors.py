@@ -1,9 +1,31 @@
-import unittest
+import json,tempfile,unittest
+from pathlib import Path
+from unittest.mock import patch
+from scripts import fixed_neighbors as fixed
 
 from scripts.fixed_neighbors import peer_entries, restore_commands
 
 
 class FixedNeighborsTests(unittest.TestCase):
+    def test_pin_checks_only_running_ownership_before_reading_snapshot(self):
+        with tempfile.TemporaryDirectory() as d, \
+                patch.object(fixed, 'ACTIVE', Path(d) / 'inactive'), \
+                patch.object(fixed.lab, 'verify_ownership') as ownership, \
+                patch.object(fixed.lab, 'redis_client', side_effect=RuntimeError('end fixture')):
+            with self.assertRaisesRegex(RuntimeError, 'end fixture'):
+                fixed.pin(Path(d) / 'manifest.json')
+            ownership.assert_called_once_with(include_exited=False)
+
+    def test_restore_keeps_running_scope_and_manifest_identity_checks(self):
+        with tempfile.TemporaryDirectory() as d, \
+                patch.object(fixed, 'ACTIVE', Path(d) / 'inactive'), \
+                patch.object(fixed.lab, 'verify_ownership') as ownership:
+            path = Path(d) / 'manifest.json'
+            path.write_text(json.dumps({'nodes': {}, 'container_ids': {}}))
+            fixed.restore(path)
+            ownership.assert_called_once_with(include_exited=False)
+            self.assertEqual(json.loads(path.read_text())['status'], 'restored')
+
     def setUp(self):
         self.links = [{'src': 'a', 'dst': 'b', 'local_iface': '1234abcd', 'status': 'UP'},
                       {'src': 'b', 'dst': 'a', 'local_iface': '1234abcd', 'status': 'UP'}]

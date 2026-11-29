@@ -36,6 +36,16 @@ def run_command(args, timeout=10):
     )
 
 
+def run_host_command(args, timeout=10):
+    """Read the switching fabric in its configured network namespace."""
+    namespace = os.getenv("OPENSN_NETWORK_CONTAINER", "")
+    command = ["docker", "exec", namespace, *args] if namespace else args
+    result = run_command(command, timeout=timeout)
+    if namespace and result.returncode != 0:
+        raise RuntimeError(f"network namespace {namespace}: {result.stderr.strip()}")
+    return result
+
+
 def get_containers():
     output = run_command(
         ["docker", "ps", "--format", "{{.Names}}"],
@@ -53,7 +63,7 @@ def get_containers():
 
 def get_host_interface_map():
     """Return host ifindex -> interface name."""
-    result = run_command(["ip", "-o", "link", "show"], timeout=HOST_COMMAND_TIMEOUT)
+    result = run_host_command(["ip", "-o", "link", "show"], timeout=HOST_COMMAND_TIMEOUT)
     mapping = {}
     if result.returncode != 0:
         return mapping
@@ -67,7 +77,7 @@ def get_host_interface_map():
 
 def get_bridge_port_status():
     """Return host bridge-port forwarding state keyed by interface name."""
-    result = run_command(["bridge", "link", "show"], timeout=HOST_COMMAND_TIMEOUT)
+    result = run_host_command(["bridge", "link", "show"], timeout=HOST_COMMAND_TIMEOUT)
     if result.returncode != 0:
         return {}
     status = {}
@@ -103,7 +113,7 @@ def parse_delay_ms(value, unit):
 
 def get_tc_link_parameters():
     """Read all host qdiscs once and return per-interface delay/capacity."""
-    result = run_command(["tc", "qdisc", "show"], timeout=HOST_COMMAND_TIMEOUT)
+    result = run_host_command(["tc", "qdisc", "show"], timeout=HOST_COMMAND_TIMEOUT)
     parameters = defaultdict(dict)
     if result.returncode != 0:
         return parameters

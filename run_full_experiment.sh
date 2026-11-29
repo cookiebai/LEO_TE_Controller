@@ -20,7 +20,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OPEN_SN_DIR="${OPEN_SN_DIR:-$(dirname "$SCRIPT_DIR")/OpenSN-Library}"
 LAB_ROOT="$(dirname "$SCRIPT_DIR")"
 PYTHON_BIN="${PYTHON_BIN:-$LAB_ROOT/.venv/bin/python}"
-TMP_RESULT_DIR="$SCRIPT_DIR/results/tmp"
+TMP_RESULT_DIR="${TE_TMP_RESULT_DIR:-$SCRIPT_DIR/results/tmp}"
 export NO_PROXY="127.0.0.1,localhost,${NO_PROXY:-}"
 export no_proxy="$NO_PROXY"
 export TMPDIR="$LAB_ROOT/tmp"
@@ -160,6 +160,10 @@ archive_and_clear_old_tmp() {
 }
 
 remove_exited_experiment_containers() {
+    if [[ "${TE_PRESERVE_EXITED_CONTAINERS:-1}" == 1 ]]; then
+        log "保留退出状态的实验容器，供历史记录与诊断使用"
+        return
+    fi
     local stale_containers=()
     mapfile -t stale_containers < <(
         {

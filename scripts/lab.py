@@ -77,8 +77,8 @@ def complete_nodes(satellites):
     return sum(n.startswith('Satellite_') for n in names) == satellites and sum(n.startswith('GroundStation_') for n in names) == 2
 
 
-def verify_ownership():
-    names = nodes(True)
+def verify_ownership(include_exited=True):
+    names = nodes(include_exited)
     if names:
         for item in json.loads(command(['docker', 'inspect', *names])):
             if not any(m.get('Destination') == '/share' and
@@ -164,39 +164,10 @@ def verify_scale(scale):
 
 
 def rebuild_cleanup():
-    """Remove only nodes whose bind mounts belong to this lab and their exact bridges."""
-    old = nodes(True)
-    if old:
-        inspected = json.loads(command(['docker', 'inspect', *old]))
-        for item in inspected:
-            if not any(m.get('Destination') == '/share' and
-                       Path(m['Source']).is_relative_to(LAB) for m in item['Mounts']):
-                raise RuntimeError('发现其他目录的 OpenSN 节点，拒绝重建: ' + item['Name'])
-    bridges = []
-    if has_container('opensn_etcd'):
-        import etcd3
-        client = etcd3.client(host='127.0.0.1', timeout=5)
-        saved = {meta.key.decode(): value.decode() for value, meta in client.get_all()}
-        backup = RUNTIME / ('etcd-before-rebuild-' + datetime.now().strftime('%Y%m%d_%H%M%S') + '.json')
-        backup.write_text(json.dumps(saved, indent=2))
-        ids = {json.loads(value)['link_id'] for key, value in saved.items()
-               if re.fullmatch(r'/node_0/links/[0-9a-f]{8}', key)}
-        for item in json.loads(command(['ip', '-j', '-d', 'link', 'show'])):
-            if item['ifname'] in ids and item.get('linkinfo', {}).get('info_kind') == 'bridge':
-                bridges.append(item['ifname'])
-    if has_container('opensn_node_daemon'):
-        command(['docker', 'stop', '--timeout', '10', 'opensn_node_daemon'])
-    if old:
-        command(['docker', 'rm', '-f', *old], timeout=max(120, len(old)))
-    if bridges:
-        # Single helper container, explicit validated bridge names; no glob deletion.
-        code = 'import subprocess,sys; [subprocess.run(["ip","link","del",n],check=True) for n in sys.argv[1:]]'
-        command(['docker', 'run', '--rm', '--privileged', '--network', 'host',
-                 '--entrypoint', 'python3', 'realssd/satellite-router', '-c', code, *bridges],
-                timeout=max(120, len(bridges)))
-    if has_container('opensn_etcd'):
-        command(['docker', 'stop', '--timeout', '10', 'opensn_etcd'])
-    print(f'Rebuilt lab resources: removed {len(old)} nodes, {len(bridges)} bridges; results retained.', flush=True)
+    """Rebuild only current topology; retain exited historical nodes by default."""
+    sys.path.insert(0, str(ROOT))
+    from scripts import cleanup_lab
+    cleanup_lab.apply(cleanup_lab.build_plan())
 
 
 def prepare(scale, satellites, rebuild=False):
@@ -205,10 +176,14 @@ def prepare(scale, satellites, rebuild=False):
     daemon_path = ROOT / f'config/experiment_daemon_{slug}.json'
     if not topology_path.is_file() or not daemon_path.is_file():
         raise RuntimeError(f'缺少 {scale} 配置，请先运行 scripts/generate_scale_configs.py {scale}')
+    if satellites >= 1200:
+        raise RuntimeError(
+            '普通prepare尚未接入1200节点的资源保护与分阶段路由安装，拒绝直接部署或重建。'
+            '请先运行 python3 scripts/check_1200_resources.py 核对资源；不要直接追加--rebuild。'
+            '本次未清理旧拓扑、未启动新节点、未调整内核参数。')
     verify_ownership()
     client = redis_client()
     client.ping()
-    tune_scale_network(satellites)
     if rebuild:
         rebuild_cleanup()
     if complete_nodes(satellites) and len(json.loads(client.get('te:demands') or '[]')) == 24:
@@ -216,10 +191,12 @@ def prepare(scale, satellites, rebuild=False):
         verify_web(satellites + 2)
         verify_scale(scale)
         return
-    if nodes(True):
-        raise RuntimeError('发现未完成的旧部署。查看日志后运行 ./lab.sh prepare --rebuild 重建本目录实验。')
+    existing = nodes(True)
+    if existing and any(row['State']['Status'] != 'exited' for row in json.loads(command(['docker','inspect',*existing]))):
+        raise RuntimeError('已有运行中或待启动的旧拓扑；不代表旧实验失败。先执行 ./lab.sh clean 预览，确认后 clean --apply，再prepare目标规模。')
     if has_container('opensn_etcd'):
-        raise RuntimeError('已有 etcd 但没有完整数据面，请使用 prepare --rebuild 显式重建。')
+        raise RuntimeError('已有etcd但没有完整数据面；先执行 ./lab.sh clean 预览管理服务范围，再决定是否重建。')
+    tune_scale_network(satellites)
     command(['docker', 'run', '-d', '--rm', '--name', 'opensn_etcd',
              '--label', 'opensn.lab=' + str(LAB), '-p', '2379:2379', 'realssd/opensn_etcd'])
     work = RUNTIME / ('deployment-' + datetime.now().strftime('%Y%m%d_%H%M%S'))
@@ -274,14 +251,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         'action',
-        choices=['prepare', 'status', 'run', 'benchmark', 'calibrate'],
+        choices=['prepare', 'status', 'run', 'benchmark', 'calibrate', 'clean'],
     )
     parser.add_argument('--scale', type=parse_scale, default=parse_scale('12x10'))
     parser.add_argument('--rebuild', action='store_true')
+    parser.add_argument('--apply', action='store_true', help='仅clean：执行删除；不加时只预览')
+    parser.add_argument('--include-exited', action='store_true', help='仅clean：额外选择本项目已退出历史节点')
     parser.add_argument('--load', type=float)
     parser.add_argument('--cycles', type=int, default=1)
     parser.add_argument('--seconds', type=int)
     args = parser.parse_args()
+    if args.action != 'clean' and (args.apply or args.include_exited):
+        parser.error('--apply/--include-exited仅适用于clean')
     scale, orbits, per_orbit = args.scale
     satellites = orbits * per_orbit
     fixed_neighbors = ENV.get('TE_FIXED_NEIGHBORS', '1' if satellites >= 500 else '0')
@@ -289,6 +270,17 @@ def main():
         parser.error('TE_FIXED_NEIGHBORS 必须为 0 或 1')
     RUNTIME.mkdir(exist_ok=True)
     (LAB / 'tmp').mkdir(exist_ok=True)
+    if args.action == 'clean':
+        sys.path.insert(0, str(ROOT))
+        from scripts import cleanup_lab
+        with (RUNTIME / 'experiment.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            plan = cleanup_lab.build_plan(args.include_exited)
+            if args.apply:
+                cleanup_lab.apply(plan)
+            else:
+                print(json.dumps(cleanup_lab.summary(plan), ensure_ascii=False, indent=2))
+        return
     if args.action == 'calibrate':
         env = dict(ENV, TE_SCALE=scale, TE_FIXED_NEIGHBORS=fixed_neighbors)
         if args.seconds is not None:
@@ -299,7 +291,7 @@ def main():
             env['TE_CALIBRATION_INITIAL_LOAD_KBPS'] = str(round(args.load))
         os.execve(PYTHON, [str(PYTHON), str(ROOT / 'scripts/calibrate.py')], env)
     if args.action == 'run':
-        verify_ownership()
+        verify_ownership(include_exited=False)
         if not complete_nodes(satellites):
             raise RuntimeError(f'当前运行节点不是 {scale}（应有 {satellites}+2），请先 prepare --scale {scale}')
         verify_scale(scale)
@@ -319,7 +311,7 @@ def main():
         )
     if args.action == 'benchmark':
         calibration_run = args.load is not None
-        verify_ownership()
+        verify_ownership(include_exited=False)
         if not complete_nodes(satellites):
             raise RuntimeError(f'当前运行节点不是 {scale}（应有 {satellites}+2），请先 prepare --scale {scale}')
         verify_scale(scale)

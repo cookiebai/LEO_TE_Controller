@@ -108,7 +108,7 @@ def restore_commands(entries, current):
 
 def restore(path):
     data = json.loads(path.read_text())
-    lab.verify_ownership()
+    lab.verify_ownership(include_exited=False)
     def one(item):
         node, entries = item
         inspected = subprocess.run(['docker', 'inspect', '--format', '{{.Id}}', node],
@@ -131,7 +131,7 @@ def restore(path):
 
 
 def pin(path):
-    lab.verify_ownership()
+    lab.verify_ownership(include_exited=False)
     if ACTIVE.exists():
         restore(Path(json.loads(ACTIVE.read_text())['manifest']))
     client = lab.redis_client()
