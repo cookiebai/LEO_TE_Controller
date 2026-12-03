@@ -1,0 +1,17 @@
+# 1200内部实验后端
+
+这些Python文件从本地20261121_controlfix完成轮次复制，来源SHA256见origin.json。新入口scripts/lab1200.py为每次运行生成独立标签和快照；用户操作手册是仓库根README_1200_MANUAL.md。
+
+与历史人工执行相比，新封装在首次OSPF激活前设置FIB门禁、自动等全邻接后解除门禁；路由验收与用户触发benchmark分开；任一邻接/FIB阶段失败会请求保护回收。仅固定历史负载和算法，未在当前31GiB环境完成全流程复验。
+
+本轮验证：21项相关单元/安全测试通过，Python与Shell语法通过，实际只读preflight发现内存不足及inotify上限512。没有启动1200负载或执行真实清理。历史二进制仍依赖项目上级runtime验收记录，基础镜像必须本地存在；缺少时明确拒绝。
+
+2026-11-26新增progressive_demo：demo_runtime.py负责软暂停、可用节点分批启动与失败继续；demo_progress.py读取本轮Docker真实状态和近期错误。原OpenSN的8080概览页面只补实际运行计数，不另建页面或端口。采样过期明确显示，API只读取缓存，不为每次网页请求遍历Docker。构建入口scripts/build_1200_demo.py，构建产物与源码哈希在build/scale1200/manifest.json；仅demo使用新二进制，原历史验收二进制保留。普通节点失败或软暂停保留现场，保护失效/硬阈值仍中止并回收。不启动正式路由验收和测量。控制容器/节点依然使用原内部管理挂载，不代表已完成无挂载联调。尚未进行1200实机部署验收。
+
+本次35项相关Python测试与Go handler测试通过；原页面构建及demo二进制构建成功。原8080概览的合成计数增长/过期提示验证见项目上级runtime/demo-existing-ui-check/report.json，不是实机启动证据。构建保留了原前端已有的lint/依赖数据过期警告，未扩大修改范围处理这些旧警告。
+
+内存保护默认已按用户授权适度调整：demo宿主机软暂停8GiB/保护回收6GiB，实验硬上限取启动可用内存减6GiB（最多24GiB），提前4GiB软暂停、2GiB保护回收。保留原CPU、SSH、磁盘和OOM保护。demo_runtime每次等待会重读资源策略，后续软线调整不必重启部署器。resume_demo.py只恢复已有拓扑的启动请求，不创建或重建拓扑。
+
+2026-11-29按用户授权降低正式流程运行内存保护线：memory_policy.py统一定义6GiB仅告警、4GiB连续异常保护、2GiB单次紧急保护；snapshot仅为新建正式轮次注入该策略，demo/probe及历史快照不变。前台/status显示memory_warnings。启动准入仍为历史峰值加8GiB，CPU、磁盘、SSH/隧道、OOM和cgroup内存硬上限不变。本次仅完成自动检查，没有重跑1200。参考11月26日已通过的结果位于results/runs/20261126_143138_210430/；11月29日两次中止的原始记录继续保留。
+
+2026-11-29后续实机记录：manual1200_20261129x183042通过了全部部署/邻接/FIB验收，测量启动时却被其他项目已退出的历史容器误拦。本次修复scripts/lab.py测量/运行入口及scripts/fixed_neighbors.py的归属检查范围，保留对其他运行项目的保护；prepare/clean的默认严格范围不变。新增measurement_records.py只从本轮benchmark.log绑定新建测量目录；测量失败不再误用results/latest，status也不再展示旧失败记录错误引用的历史提升率。原始失败记录和11月26日成功结果均保留。70项相关自动测试通过，本次未操作容器或重跑实验，修复后的完整吞吐量流程待用户新一轮验证。

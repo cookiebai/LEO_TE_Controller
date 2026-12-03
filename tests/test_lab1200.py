@@ -4,6 +4,39 @@ from unittest.mock import patch
 from scripts import lab1200
 
 class Protected1200Tests(unittest.TestCase):
+ def test_60x20_topology_and_trial_scale(self):
+  parameters=lab1200.scale_parameters('60x20')
+  self.assertEqual(parameters['expected_physical_links'],2382)
+  config=lab1200.LAB/'OpenSN-Library/example/test_topologies/topology_config_60_20.json'
+  lab1200.validate_scale_config(config,parameters)
+  with self.assertRaises(ValueError):lab1200.validate_scale_config(config,lab1200.scale_parameters('40x30'))
+  with tempfile.TemporaryDirectory() as d:
+   p=Path(d)/'manual1200_60x20';p.mkdir()
+   lab1200.snapshot(p,'scale60',{'total_memory_gib':62,'scale':'60x20'})
+   resources=json.loads((p/'resource-admission.json').read_text())
+   self.assertEqual(resources['expected_physical_links'],2382)
+   self.assertEqual(lab1200.stage_status(p)['scale'],'60x20')
+   self.assertIn("'--scale',SCALE",(p/'validate_and_measure.py').read_text())
+   self.assertIn('len(links)==EXPECTED_LINKS',(p/'deploy.py').read_text())
+  with patch.object(lab1200,'preflight',return_value={'passed':True}) as check,patch.object(sys,'argv',['lab1200.sh','preflight','--scale','60x20']):
+   self.assertEqual(lab1200.main(),0);check.assert_called_once_with(scale='60x20')
+ def test_285k_layout_applies_to_all_trial_cpu_bindings(self):
+  layout=lab1200.select_cpu_layout('Intel(R) Core(TM) Ultra 9 285K',range(24))
+  self.assertEqual((layout['reserved'],layout['experiment']),('0-7','8-23'))
+  with self.assertRaises(ValueError):lab1200.select_cpu_layout('285K',range(23))
+  with tempfile.TemporaryDirectory() as d:
+   p=Path(d)/'manual1200_285k';p.mkdir()
+   lab1200.snapshot(p,'test285k',{'total_memory_gib':62,'cpu_layout':layout})
+   for name in ('deploy.py','cleanup.py','supervise.py','validate_and_measure.py','demo_progress.py','setup_host.sh'):
+    source=(p/name).read_text()
+    self.assertNotIn('16-31',source,name);self.assertNotIn('range(16,32)',source,name)
+   self.assertIn('AllowedCPUs=8-23',(p/'setup_host.sh').read_text())
+   self.assertIn('range(8,24)',(p/'deploy.py').read_text())
+   self.assertIn('cpu(?:0|1|2|3|4|5|6|7) ',(p/'guard.py').read_text())
+   (p/'guard-latest.json').write_text(json.dumps({'reserved_cpu_busy_fraction':0.1}))
+   with patch.object(lab1200,'cmd') as command:lab1200.boot_helper(p,'test285k')
+   bindings=[args[0][args[0].index('--cpuset-cpus')+1] for args,kwargs in command.call_args_list]
+   self.assertEqual(bindings,['8-23','0-7','8-23'])
  def test_rejected_resources_never_start_helpers_or_jobs(self):
   with patch.object(lab1200,'preflight',return_value={'passed':False}),patch.object(lab1200,'boot_helper') as boot,patch.object(lab1200,'spawn') as spawn:
    with self.assertRaisesRegex(lab1200.Failure,'S0未通过'):lab1200.prepare()

@@ -15,7 +15,10 @@ from trajectory import calculate_postion, distance_meter, get_propagation_delay_
 from traffic_config import load_traffic_config
 from traffic_manager import TrafficManager
 import demo_runtime
-DEMO=(json.loads((ROOT/'resource-admission.json').read_text()).get('mode')=='progressive_demo')
+RESOURCES=json.loads((ROOT/'resource-admission.json').read_text())
+DEMO=RESOURCES.get('mode')=='progressive_demo'
+SCALE=RESOURCES.get('scale','40x30');SLUG=SCALE.replace('x','_')
+EXPECTED_LINKS=RESOURCES.get('expected_physical_links',2372)
 
 def state(stage,**kw):
  row=dict(time=time.time(),stage=stage,**kw);(ROOT/'deployment-state.json').write_text(json.dumps(row,indent=2));print(json.dumps(row),flush=True)
@@ -57,7 +60,7 @@ def run():
  name='opensn1200-20261121d-control'
  cmd(['docker','network','create','--label',LABEL,name]);networks.append(name)
  (ROOT/'management-networks.json').write_text(json.dumps(networks))
- app=json.loads((CTRL/'config/experiment_daemon_40_30.json').read_text())
+ app=json.loads((CTRL/f'config/experiment_daemon_{SLUG}.json').read_text())
  app['app'].update(parallel_num=1,container_init=True,container_cgroup_parent=SLICE,container_cpu_set='16-31',container_networks=["none"],container_labels={'opensn.trial':TRIAL,'opensn.lab':str(LAB),'opensn.role':'node'},link_parallel_num=2,link_create_interval_ms=200)
  (ROOT/'daemon-config.json').write_text(json.dumps(app,indent=2))
  common=['--cgroup-parent',SLICE,'--cpuset-cpus','16-31','--label',LABEL,'--label','opensn.lab='+str(LAB),'--log-opt','max-size=10m','--log-opt','max-file=1']
@@ -71,7 +74,7 @@ def run():
  lab.wait_for('API',lambda:lab.api('platform/status') is None,30)
  if DEMO:state('web_ready',topology_url='http://127.0.0.1:8080')
  state('constructing_fixed_snapshot')
- topology=json.loads((OPEN/'example/test_topologies/topology_config_40_30.json').read_text())
+ topology=json.loads((OPEN/f'example/test_topologies/topology_config_{SLUG}.json').read_text())
  instances=[]; positions=[]
  when=datetime.fromisoformat('2026-09-14T16:25:00')
  for value in topology['instances']:
@@ -95,7 +98,7 @@ def run():
  cli=EmulatorOperator('127.0.0.1',8080,async_pool_size=2)
  node_map=cli.get_node_map();assert len(node_map)==1
  node_index=next(iter(node_map));models=cli.get_instance_map(node_index);links=cli.get_link_map(node_index)
- assert len(models)==1202 and len(links)==2372,(len(models),len(links))
+ assert len(models)==1202 and len(links)==EXPECTED_LINKS,(len(models),len(links))
  (ROOT/'owned-bridges.json').write_text(json.dumps(sorted(links)))
  (ROOT/'instance-models.json').write_text(json.dumps({k:v.__dict__ for k,v in models.items()},default=lambda x:x.__dict__))
  configs={iid:{'instance_id':iid,'link_infos':{},'end_infos':{}} for iid in models}
@@ -105,13 +108,13 @@ def run():
    configs[end.instance_id]['link_infos'][link.link_id]=link.address_infos[end_idx]
    configs[end.instance_id]['end_infos'][link.link_id]={'instance_id':other.instance_id,'type':other.instance_type}
  for iid,config in configs.items():cli.put_instance_config(node_index,iid,json.dumps(config))
- state('creating_1202_containers_and_2372_bridges')
+ state(f'creating_1202_containers_and_{EXPECTED_LINKS}_bridges')
  deadline=time.time()+1500
  while True:
   guard();rows=containers();existing=set(cmd(['docker','exec',anchor,'sh','-c','ls /sys/class/net']).split());bridges=sum(lid in existing for lid in links)
-  state('creating_1202_containers_and_2372_bridges',created=len(rows),bridges=bridges)
+  state(f'creating_1202_containers_and_{EXPECTED_LINKS}_bridges',created=len(rows),bridges=bridges)
   if DEMO and rows:break
-  if bridges==2372 and len(rows)==1202:break
+  if bridges==EXPECTED_LINKS and len(rows)==1202:break
   if time.time()>deadline:raise RuntimeError('Bounded creation deadline exceeded')
   time.sleep(10)
  # Start grounds first, then satellites in orbit order. Batch 20 with 5-second pauses.
@@ -139,7 +142,7 @@ def run():
   state('starting_in_batches',started=len(started),requested=len(requested),links_enabled=len(enabled),target=1202)
   if not DEMO and time.time()>deadline:raise RuntimeError('Bounded startup deadline exceeded')
   time.sleep(5)
- enable_ready();assert len(enabled)==2372
+ enable_ready();assert len(enabled)==EXPECTED_LINKS
  state('all_1200_satellites_and_2_grounds_started',links_enabled=len(enabled))
  if DEMO:
   demo_runtime.hold(ROOT,guard,'1200卫星及2地面站均运行；演示部署完成，尚未验收全网路由或吞吐量','all_nodes_running')
@@ -183,7 +186,7 @@ def run():
   if keys:redis.delete(*keys)
  redis.delete('te:demands','te:flow:dst_ip','policy_queue','te:mode')
  redis.set('te:traffic:external_control','1')
- redis.hset('te:experiment:scenario',mapping={'geometry_time':when.isoformat(),'failure_step':'0','topology_mode':'fixed_all_links_up','trial':TRIAL})
+ redis.hset('te:experiment:scenario',mapping={'geometry_time':when.isoformat(),'failure_step':'0','topology_mode':'fixed_all_links_up','trial':TRIAL,'scale':SCALE})
  current_models=cli.get_instance_map(node_index)
  traffic=TrafficManager(cli,load_traffic_config(str(OPEN/'TopoConfigurators/Standard/traffic.json')))
  traffic.update(current_models,{node_index:links})
@@ -193,7 +196,7 @@ def run():
  with (ROOT/'trial-containers-after-deployment.json').open('w') as out:
   subprocess.run(['docker','inspect',*[r['Names'] for r in containers()]],stdout=out,check=True,timeout=120)
  (ROOT/'trial-container-ids.json').write_text(json.dumps(containers(),indent=2))
- state('deployment_complete',satellites=1200,grounds=2,links=2372,demands=24)
+ state('deployment_complete',satellites=1200,grounds=2,links=EXPECTED_LINKS,demands=24,scale=SCALE)
  (ROOT/'deployment-complete').touch()
 def main():
  try:

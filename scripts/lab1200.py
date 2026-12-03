@@ -8,12 +8,27 @@ ROOT=Path(__file__).resolve().parents[1];LAB=ROOT.parent
 sys.path.insert(0,str(ROOT))
 from scripts.check_1200_resources import check
 from scripts.build_1200_demo import verified_binary
+from scripts.cpu_layout import select_cpu_layout,render_cpu_layout
 from deployment.scale1200.memory_policy import FORMAL_MEMORY_WARN_GIB,FORMAL_MEMORY_STOP_GIB,FORMAL_MEMORY_CRITICAL_GIB
 from deployment.scale1200.measurement_records import verified_record_directory
 BASE=LAB/'runtime/scale-tests/40x30';SOURCE=BASE/'20261121_controlfix';BACKEND=ROOT/'deployment/scale1200'
 POINTER=BASE/'manual1200-current.json';PYTHON=LAB/'.venv/bin/python'
 IMAGES=['realssd/satellite-router:latest','realssd/satellite-router:scale-controlfix-20261121','realssd/ground-station:scale-optimized-20261121','realssd/opensn_etcd','ubuntu:22.04']
+SCALES=('40x30','60x20')
 class Failure(RuntimeError):pass
+
+def scale_parameters(scale):
+ if scale not in SCALES:raise Failure('E_SCALE：1200节点支持40x30或60x20')
+ orbits,per_orbit=map(int,scale.split('x'))
+ return dict(scale=scale,orbits=orbits,satellites_per_orbit=per_orbit,expected_physical_links=2*orbits*per_orbit-per_orbit+2)
+
+def validate_scale_config(path,parameters):
+ topology=json.loads(path.read_text());instances=topology['instances'];links=topology['links']
+ expected={(str(i),str(j)) for i in range(parameters['orbits']) for j in range(parameters['satellites_per_orbit'])}
+ if len(instances)!=1202 or any(v['type']!='Satellite' for v in instances[:1200]) or any(v['type']!='GroundStation' for v in instances[1200:]):
+  raise ValueError('应有1200颗卫星及末尾2个地面站')
+ actual={(v['extra']['OrbitIndex'],v['extra']['SatelliteIndex']) for v in instances[:1200]}
+ if actual!=expected or len(links)!=parameters['expected_physical_links']-2:raise ValueError('轨道编号或星间链路数量不匹配')
 
 def request_abort(root,reason):
  fd,name=tempfile.mkstemp(prefix='.abort-',dir=root)
@@ -39,19 +54,26 @@ def current():
  if p.parent!=BASE.resolve() or not p.name.startswith('manual1200_'):raise Failure('E_OWNERSHIP：轮次目录归属不符')
  return p
 
-def preflight(probe=False,demo=False):
+def preflight(probe=False,demo=False,scale='40x30'):
  result=check(SOURCE/'connection-guard.jsonl');errors=[];warnings=[]
- if not (probe or demo) and result['status']!='eligible_for_protected_test':errors.append('E_MEMORY：可用内存低于历史峰值加8GiB余量；清理旧拓扑不等于满足总内存要求')
- if 'i9-13900K' not in (result['cpu_model'] or '') or set(range(32))!=set(os.sched_getaffinity(0)):
-  errors.append('E_CPU_LAYOUT：当前保护预设仅验收过13900K的CPU0–31布局；需重新核对预留CPU')
+ parameters=scale_parameters(scale);result.update(parameters);slug=scale.replace('x','_')
+ if not (probe or demo) and result['status']!='eligible_for_protected_test':
+  errors.append('E_REFERENCE：缺少有效的历史内存记录' if result['historical_trial_cgroup_peak_gib'] is None else 'E_MEMORY：可用内存低于历史峰值加8GiB余量；清理旧拓扑不等于满足总内存要求')
+ try:result['cpu_layout']=select_cpu_layout(result['cpu_model'] or '',os.sched_getaffinity(0))
+ except ValueError as exc:errors.append('E_CPU_LAYOUT：'+str(exc))
  try:
   running=[json.loads(x) for x in cmd(['docker','ps','--format','json']).splitlines()]
   result['running_containers']=[r['Names'] for r in running]
   if running:errors.append('E_OLD_DEPLOYMENT：仍有运行容器，先核对归属；本入口不会自动拆除旧网络')
   for name in IMAGES:cmd(['docker','image','inspect',name,'--format','{{.Id}}'])
  except Exception as exc:errors.append('E_DOCKER_IMAGE：'+str(exc))
- for f in [SOURCE/'NodeDaemon',BACKEND/'origin.json',ROOT/'config/experiment_daemon_40_30.json',LAB/'OpenSN-Library/example/test_topologies/topology_config_40_30.json']:
+ topology_path=LAB/f'OpenSN-Library/example/test_topologies/topology_config_{slug}.json'
+ for f in [SOURCE/'NodeDaemon',BACKEND/'origin.json',ROOT/f'config/experiment_daemon_{slug}.json',topology_path]:
   if not f.is_file():errors.append('E_DEPENDENCY：缺少本地文件 '+str(f))
+ if topology_path.is_file():
+  try:validate_scale_config(topology_path,parameters)
+  except (ValueError,KeyError,TypeError,OSError) as exc:errors.append('E_SCALE_CONFIG：'+str(exc))
+ if scale!='40x30':warnings.append('60x20沿用40x30历史资源参考；尚未通过实机吞吐量验收。')
  hashes=read(SOURCE/'binary-sha256.json',{})
  if (SOURCE/'NodeDaemon').exists() and hashlib.sha256((SOURCE/'NodeDaemon').read_bytes()).hexdigest()!=hashes.get('NodeDaemon'):
   errors.append('E_BINARY：NodeDaemon与验收二进制哈希不符')
@@ -104,21 +126,25 @@ def spawn(p,name,argv):
  return proc
 
 def boot_helper(p,token):
- argv=['docker','run','--rm','--privileged','--pid','host','--network','none','--cpuset-cpus','16-31','--cpus','.5','--memory','128m','--entrypoint','nsenter','ubuntu:22.04','-t','1','-m','-p','--','/bin/sh',p/'setup_host.sh']
+ layout=read(p/'resource-admission.json')['cpu_layout']
+ argv=['docker','run','--rm','--privileged','--pid','host','--network','none','--cpuset-cpus',layout['experiment'],'--cpus','.5','--memory','128m','--entrypoint','nsenter','ubuntu:22.04','-t','1','-m','-p','--','/bin/sh',p/'setup_host.sh']
  cmd(argv)
  common=['--label','opensn.trial='+p.name]
- cmd(['docker','run','-d','--rm','--init','--name','bxr1200-guard-'+token,*common,'--privileged','--pid','host','--network','host','--cpuset-cpus','0-15','--cpus','.5','--memory','128m','--pids-limit','128','-v','/sys/fs/cgroup:/host-cgroup:rw','-v','/usr/bin/tailscale:/usr/bin/tailscale:ro','-v','/var/run/tailscale:/var/run/tailscale','-v',str(p)+':/evidence','-w','/evidence','--entrypoint','python3',IMAGES[0],'-u','guard.py'])
+ cmd(['docker','run','-d','--rm','--init','--name','bxr1200-guard-'+token,*common,'--privileged','--pid','host','--network','host','--cpuset-cpus',layout['reserved'],'--cpus','.5','--memory','128m','--pids-limit','128','-v','/sys/fs/cgroup:/host-cgroup:rw','-v','/usr/bin/tailscale:/usr/bin/tailscale:ro','-v','/var/run/tailscale:/var/run/tailscale','-v',str(p)+':/evidence','-w','/evidence','--entrypoint','python3',IMAGES[0],'-u','guard.py'])
  deadline=time.monotonic()+30
  while True:
   g=read(p/'guard-latest.json',{})
   if g and not g.get('reasons') and 'reserved_cpu_busy_fraction' in g:break
   if time.monotonic()>deadline:raise Failure('E_GUARD：保护监测未就绪')
   time.sleep(1)
- cmd(['docker','run','-d','--rm','--init','--name','bxr1200-control-'+token,*common,'--privileged','--pid','host','--cgroupns','host','--network','none','--cgroup-parent','bxr1200-'+token+'.slice','--cpuset-cpus','16-31','--cpus','2','--cpu-shares','262144','--memory','512m','--pids-limit','128','-v','/sys/fs/cgroup:/host-cgroup:rw','-v',str(LAB)+':'+str(LAB),'-w',p,'--entrypoint','sleep',IMAGES[0],'infinity'])
+ cmd(['docker','run','-d','--rm','--init','--name','bxr1200-control-'+token,*common,'--privileged','--pid','host','--cgroupns','host','--network','none','--cgroup-parent','bxr1200-'+token+'.slice','--cpuset-cpus',layout['experiment'],'--cpus','2','--cpu-shares','262144','--memory','512m','--pids-limit','128','-v','/sys/fs/cgroup:/host-cgroup:rw','-v',str(LAB)+':'+str(LAB),'-w',p,'--entrypoint','sleep',IMAGES[0],'infinity'])
 
 def snapshot(p,token,resources):
+ layout=resources.get('cpu_layout') or select_cpu_layout('i9-13900K',range(32))
+ resources=dict(resources,cpu_layout=layout,**scale_parameters(resources.get('scale','40x30')))
  for source in BACKEND.glob('*.py'):
   text=source.read_text().replace('20261121_controlfix',p.name).replace('20261121d',token).replace('/home/lenovo/bxr_lab',str(LAB))
+  text=render_cpu_layout(text,layout)
   compile(text,str(source),'exec');(p/source.name).write_text(text)
  probe=resources.get('mode')=='bounded_probe';demo=resources.get('mode')=='progressive_demo'
  binary=verified_binary() if demo else SOURCE/'NodeDaemon'
@@ -153,8 +179,8 @@ def snapshot(p,token,resources):
   compile(text,str(guard),'exec');guard.write_text(text)
  (p/'setup_host.sh').write_text(f'''#!/bin/sh
 set -eu
-/bin/systemd-run --unit=bxr1200-{token}-keeper --slice=bxr1200-{token}.slice --property=AllowedCPUs=16-31 --property=CPUQuota=1% /bin/sleep infinity
-/bin/systemctl set-property --runtime bxr1200-{token}.slice AllowedCPUs=16-31 CPUQuota={quota}% CPUWeight=10 IOWeight=10 MemoryHigh={high}G MemoryMax={limit}G MemorySwapMax=0 TasksMax=32768
+/bin/systemd-run --unit=bxr1200-{token}-keeper --slice=bxr1200-{token}.slice --property=AllowedCPUs={layout['experiment']} --property=CPUQuota=1% /bin/sleep infinity
+/bin/systemctl set-property --runtime bxr1200-{token}.slice AllowedCPUs={layout['experiment']} CPUQuota={quota}% CPUWeight=10 IOWeight=10 MemoryHigh={high}G MemoryMax={limit}G MemorySwapMax=0 TasksMax=32768
 ''')
  (p/'resource-admission.json').write_text(json.dumps(resources,ensure_ascii=False,indent=2))
  (p/'backend-manifest.json').write_text(json.dumps({f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in p.glob('*.py')},indent=2))
@@ -176,7 +202,7 @@ def stage_status(p):
   elif result.get('returncode')==0:
    d=read(directory/'result.json')
    if d:quality={k:d.get(k) for k in ['status','completed_cycles','phase_stable','paired_load_valid','mean_improvement_percent','target_met']}
- return dict(trial=p.name,states=states,errors=errors,ready=(p/'all-node-fib-passed').exists(),cleanup=read(p/'supervisor-finished.json'),measurement=result,quality=quality,progress=read(p/'demo-progress.json'),memory_warnings=read(p/'guard-latest.json',{}).get('memory_warnings',[]))
+ return dict(trial=p.name,scale=read(p/'resource-admission.json',{}).get('scale','40x30'),states=states,errors=errors,ready=(p/'all-node-fib-passed').exists(),cleanup=read(p/'supervisor-finished.json'),measurement=result,quality=quality,progress=read(p/'demo-progress.json'),memory_warnings=read(p/'guard-latest.json',{}).get('memory_warnings',[]))
 
 def show(p):
  row=stage_status(p);print(json.dumps(row,ensure_ascii=False,indent=2),flush=True);return row
@@ -207,8 +233,8 @@ def wait(p,action):
    raise Failure('E_NOT_READY：本轮已结束，不能继续部署或测量')
   time.sleep(5)
 
-def prepare(probe=False,demo=False):
- resources=preflight(demo=True) if demo else preflight(probe=True) if probe else preflight()
+def prepare(probe=False,demo=False,scale='40x30'):
+ resources=preflight(probe=probe,demo=demo,scale=scale)
  if not resources['passed']:raise Failure('S0未通过：没有清理旧拓扑、创建1200节点或修改内核参数。')
  BASE.mkdir(parents=True,exist_ok=True)
  with (BASE/'manual1200-launch.lock').open('a') as lock:
@@ -289,12 +315,14 @@ def retry_cleanup(p):
   row=show(p);return 0 if row['cleanup']['cleanup_returncode']==0 else 2
 
 def main():
- parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=['preflight','prepare','probe','demo','status','benchmark','logs','clean']);parser.add_argument('--retry',action='store_true',help='仅clean：保留旧记录后重试已失败的本轮清理');args=parser.parse_args()
+ parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=['preflight','prepare','probe','demo','status','benchmark','logs','clean']);parser.add_argument('--retry',action='store_true',help='仅clean：保留旧记录后重试已失败的本轮清理');parser.add_argument('--scale',choices=SCALES,help='preflight/prepare/probe/demo的拓扑规模，默认40x30');args=parser.parse_args()
+ if args.scale and args.action not in ('preflight','prepare','probe','demo'):parser.error('本轮规模由启动时确定；status/benchmark/logs/clean无需--scale')
+ scale=args.scale or '40x30'
  if args.retry and args.action!='clean':parser.error('--retry仅适用于clean')
- if args.action=='preflight':return 0 if preflight()['passed'] else 2
- if args.action=='prepare':prepare();return 0
- if args.action=='probe':prepare(probe=True);return 0
- if args.action=='demo':prepare(demo=True);return 0
+ if args.action=='preflight':return 0 if preflight(scale=scale)['passed'] else 2
+ if args.action=='prepare':prepare(scale=scale);return 0
+ if args.action=='probe':prepare(probe=True,scale=scale);return 0
+ if args.action=='demo':prepare(demo=True,scale=scale);return 0
  p=current()
  if args.action=='status':return 2 if show(p)['errors'] else 0
  if args.action=='logs':

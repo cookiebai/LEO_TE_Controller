@@ -2,6 +2,18 @@
 
 面向低轨卫星网络的 SRv6 流量工程控制器。使用实际拓扑、链路容量、时延和队列数据，调用 Lyapunov 单路径求解器，输出路径并核对原生执行器回执及内核 SID。
 
+## 最新联调代码（2026-12-03）
+
+[容器内目录、独立模块及执行命令](README_CONTAINER_INTEGRATE.md)。`run_integrate.sh` 支持工程整体迁移；联调求解器不限制物理跳数，完整路径交给课题一执行。课题内部限制压缩后的SID数量（最多16个），不限制物理跳数。Redis实际接口、打流与吞吐量模块待整合。
+
+## 1200节点专用流程
+
+[1200节点手动演示与完整复现（40×30、60×20）](README_1200_MANUAL.md)：现场演示执行 `./lab1200.sh demo`，逐步启动已有容器、原127.0.0.1:8080概览显示实际运行数量，软限额暂停并保留现场；硬保护仍回收。正式路由与吞吐量复现另用preflight/prepare/benchmark。40×30正式流程已于2026-11-26在64GB环境完成1200全流程验收；60×20配置和流程入口已通过测试，尚未重新完成实机吞吐量验收。
+
+## 完整手动流程（先读）
+
+[从拓扑建立到算法、策略和吞吐量对比](README_WORKFLOW.md)：统一梳理内部 OpenSN 与后续原生联调，区分 `run` 与 `benchmark`。不用手工临时目录变量或宿主机目录挂载命令。无挂载联调的管理接口尚需对接，不能把旧镜像说明当成已经完成的新部署方案。
+
 ## 选择运行入口
 
 | 使用场景 | 说明与入口 |
@@ -12,7 +24,7 @@
 | 按交付的 66 节点 cfg 部署完整网络 | [完整部署指南](README_FULL_DEPLOY_20261027.md) |
 | 在 OpenSN 上复现实验 | [实验说明](README_TE_EXPERIMENT.md)、[完整运行手册](README_FULL_RUN_GUIDE.md)、[12×10 手册](12x10手动运行指南.md)、[25×20 手册](25x20手动运行指南.md) |
 
-现场控制器读取已存在的节点；启动控制器不会自动建立拓扑。OpenSN 的实验环境见独立仓库 [cookiebai/workspace](https://github.com/cookiebai/workspace/tree/server-handoff-20260915)。
+现场控制器读取已存在的节点；启动控制器不会自动建立拓扑。OpenSN 的实验环境见独立仓库 [cookiebai/workspace](https://github.com/cookiebai/workspace/tree/main)。
 
 ## 近期更新
 
