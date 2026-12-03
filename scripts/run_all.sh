@@ -1,24 +1,20 @@
 #!/bin/bash
+# scripts/run_all.sh
 
-# 1. 启动 Redis
-bash start_redis.sh
-sleep 2
+echo "启动 Redis..."
+./start_redis.sh
 
-# 2. 编译并启动 C++ 核心引擎 (后台运行)
-cd ../
-mkdir -p build && cd build
-cmake .. && make
-./te_engine &
-TE_PID=$!
+echo "启动 C++ 快速保底 TE 引擎..."
+nohup ../build/te_engine > /tmp/cpp_te.log 2>&1 &
 
-# 3. 启动 Python SRv6 下发服务 (后台运行)
-cd ../python_bgp_gateway
-python3 sr_policy_sender.py &
-SENDER_PID=$!
+echo "启动 BGP-LS 监听网关..."
+nohup python3 ../python_bgp_gateway/bgp_ls_receiver.py > /tmp/bgp_rx.log 2>&1 &
 
-# 4. 启动 ExaBGP 接收 BGP-LS (前台运行，方便看日志)
-echo "启动 BGP 监听网关..."
-env exabgp.tcp.port=179 exabgp exabgp_conf.ini
+echo "启动 SRv6 策略下发器..."
+nohup python3 ../python_bgp_gateway/sr_policy_sender.py > /tmp/sr_tx.log 2>&1 &
 
-# 捕获 Ctrl+C 退出时清理后台进程
-trap "kill $TE_PID $SENDER_PID; exit" INT
+# 【新增】启动核心 Lyapunov 数学引擎
+echo "启动 Lyapunov 数学优化引擎..."
+nohup python3 ../python_te_solver/lyapunov_solver.py > /tmp/lyapunov.log 2>&1 &
+
+echo "所有服务已启动！"

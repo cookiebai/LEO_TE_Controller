@@ -1,0 +1,14 @@
+FROM leo-te-mini-runtime:20261029
+COPY app/ /opt/leo-flex/app/
+COPY bin/ /opt/leo-flex/app/bin/
+COPY docs/ /opt/leo-flex/docs/
+COPY flex-entrypoint /usr/local/bin/flex-entrypoint
+COPY flex /usr/local/bin/flex
+RUN chmod 755 /usr/local/bin/flex /usr/local/bin/flex-entrypoint /opt/leo-flex/app/bin/* && \
+    python3 -c 'import scipy, numpy, redis, yaml, networkx' && \
+    mkdir -p /output /run && echo control > /run/leo-te-role
+WORKDIR /opt/leo-flex/app
+ENV FLEX_OUTPUT=/output FLEX_TOOL_IMAGE=leo-te-flex-controller:20261118 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+LABEL org.leo-te.release="20261118" org.leo-te.role="controller" org.leo-te.command="flex"
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/flex-entrypoint"]
+CMD ["serve"]

@@ -1,0 +1,23 @@
+solver_config: controller.yaml
+# External path.cmd carries the full physical path without a hop limit.
+# SID encoding and depth limits belong to the downstream executor.
+topology:
+  area: SRv6
+  level: 1
+queue:
+  redis_url: null
+  redis_prefix: 'leo:queue:'
+  max_age_seconds: 5
+telemetry:
+  redis_url: null
+  redis_key: 'leo:link_metrics'
+  max_age_seconds: 15
+defaults:
+  capacity_mbps: 16
+  delay_ms: 10
+  loss_rate: 0
+# Equivalent to the original penalty when loss_rate and loss_sample_packets are paired.
+drop_penalty_bytes: 1500
+# Optional fallback when telemetry provides a rate without the sample denominator.
+loss_penalty_ms: 0
+demands: []

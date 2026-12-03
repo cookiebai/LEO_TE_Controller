@@ -1,0 +1,10 @@
+# Intermediate integration image; preserve task-1 startup and routing environment.
+FROM frr-srv6-node:leo-python-20261202
+ENV PYTHONPATH=/LEO_TE_Controller PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+COPY config/controller.yaml config/controller_integrate.yaml /LEO_TE_Controller/config/
+COPY integration/__init__.py integration/lsdb_integrate.py integration/queue_agent_integrate.py integration/topo_sniffer_integrate.py integration/lyapunov_solver_integrate.py integration/sr_policy_sender_integrate.py /LEO_TE_Controller/integration/
+COPY python_te_solver/lyapunov_solver.py python_te_solver/sid_compression.py /LEO_TE_Controller/python_te_solver/
+COPY requirements.txt README_CONTAINER_INTEGRATE.md run_integrate.sh /LEO_TE_Controller/
+COPY integration/README_QUEUE_INTEGRATE.md integration/README_SOLVER_INTEGRATE.md integration/README_POLICY_INTEGRATE.md /LEO_TE_Controller/integration/
+RUN chmod +x /LEO_TE_Controller/run_integrate.sh && mkdir -p /run/leo-te /path.cmd
+LABEL org.leo-te.release="20261203-root" org.leo-te.role="frr-python-integration-preview"
