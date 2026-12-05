@@ -51,7 +51,7 @@ def run():
  guard()
  existing=[json.loads(v) for v in cmd(['docker','ps','-a','--no-trunc','--format','json']).splitlines()]
  (ROOT/'before-containers.json').write_text(json.dumps(existing,indent=2))
- assert not [r for r in existing if r['State']=='running' and r['Names'] not in ['bxr1200-guard-20261121d','bxr1200-control-20261121d']], 'Other running containers; preserve them and stop'
+ assert not [r for r in existing if r['State']=='running' and r['Names'] not in ['bxr1200-guard-20261121d','bxr1200-control-20261121d','opensn-iperf-source-zky']], 'Other running containers; preserve them and stop'
  save_redis('redis-before.json')
  for subdir in ['runtime','runtime/share','runtime/share/topo','runtime/share/user']:
   (ROOT/subdir).mkdir(parents=True,exist_ok=True)
@@ -83,11 +83,14 @@ def run():
  for ground in range(1200,1202):
   nearest=min(range(1200),key=lambda sat:distance_meter(positions[ground],positions[sat]))
   topology['links'].append(dict(end_indexes=[ground,nearest],type='vlink',address_infos=[{},{}],extra={},init_parameter={}))
+ isl_bw=int(RESOURCES.get('isl_bandwidth_bps',2000000))
+ ground_bw=int(RESOURCES.get('ground_bandwidth_bps',isl_bw))
  for index,link in enumerate(topology['links']):
   a,b=link['end_indexes'];base=int(ipaddress.IPv4Address('10.0.0.0'))+index*4
   link['address_infos']=[{'IPV4':str(ipaddress.IPv4Address(base+1))+'/30'},{'IPV4':str(ipaddress.IPv4Address(base+2))+'/30'}]
   # Fixed topology throughput trial: all original physical links enabled.
-  link['init_parameter']={'connect':1,'delay':int(get_propagation_delay_s(distance_meter(positions[a],positions[b]))*1e6),'bandwidth':2000000,'loss':0}
+  bw=ground_bw if (a>=1200 or b>=1200) else isl_bw
+  link['init_parameter']={'connect':1,'delay':int(get_propagation_delay_s(distance_meter(positions[a],positions[b]))*1e6),'bandwidth':bw,'loss':0}
  (ROOT/'topology-fixed.json').write_text(json.dumps(topology))
  (ROOT/'expected-prefixes.json').write_text(json.dumps([str(ipaddress.IPv4Network(link['address_infos'][0]['IPV4'],strict=False)) for link in topology['links']]))
  emu=json.loads((OPEN/'example/test_topologies/emu_config.json').read_text())

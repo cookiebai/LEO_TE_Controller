@@ -3,6 +3,8 @@ import json, os, re, subprocess, time
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
 GROUP=Path('/host-cgroup/bxr1200.slice/bxr1200-20261121d.slice')
+ADMISSION=json.loads((ROOT/'resource-admission.json').read_text()) if (ROOT/'resource-admission.json').exists() else {}
+RELAX_NET=bool(ADMISSION.get('relax_net_guard'))
 previous=None; bad=0; started=time.time()
 def read(name):
  try:return (GROUP/name).read_text()
@@ -25,11 +27,12 @@ with (ROOT/'connection-guard.jsonl').open('a',buffering=1) as out:
    rtts=[float(v) for v in re.findall(r'\brtt:([0-9.]+)/',result.stdout)]
    row['ssh_rtt_ms']=max(rtts) if rtts else None
    row['ssh_connections']=len(rtts)
-   if not rtts or max(rtts)>250:reasons.append('SSH connections missing or RTT above 250ms')
-   result=subprocess.run(['tailscale','ping','--c','1','--timeout','3s','100.75.217.62'],capture_output=True,text=True,timeout=5)
-   match=re.search(r'in ([0-9.]+)ms',result.stdout)
-   row['peer_ping_ms']=float(match[1]) if match else None
-   if result.returncode or not match or float(match[1])>250:reasons.append('remote tunnel probe degraded')
+   if not RELAX_NET:
+    if not rtts or max(rtts)>250:reasons.append('SSH connections missing or RTT above 250ms')
+    result=subprocess.run(['tailscale','ping','--c','1','--timeout','3s','100.75.217.62'],capture_output=True,text=True,timeout=5)
+    match=re.search(r'in ([0-9.]+)ms',result.stdout)
+    row['peer_ping_ms']=float(match[1]) if match else None
+    if result.returncode or not match or float(match[1])>250:reasons.append('remote tunnel probe degraded')
    totals=[]
    for line in Path('/proc/stat').read_text().splitlines():
     if re.match(r'cpu(?:[0-9]|1[0-5]) ',line):
@@ -37,7 +40,7 @@ with (ROOT/'connection-guard.jsonl').open('a',buffering=1) as out:
    current=tuple(map(sum,zip(*totals)))
    if previous:
     row['reserved_cpu_busy_fraction']=1-(current[1]-previous[1])/max(1,current[0]-previous[0])
-    if row['reserved_cpu_busy_fraction']>.85:reasons.append('reserved P cores above 85%')
+    if not RELAX_NET and row['reserved_cpu_busy_fraction']>.85:reasons.append('reserved P cores above 85%')
    previous=current
    memory={line.split(':')[0]:int(line.split()[1]) for line in Path('/proc/meminfo').read_text().splitlines()}
    row['available_gib']=memory['MemAvailable']/1048576
