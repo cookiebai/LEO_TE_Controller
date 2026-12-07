@@ -29,7 +29,61 @@ def wait_for_start(args):
     return args.start_at
 
 
+def run_tcp_server(args):
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
+    listener.bind(("0.0.0.0", args.port))
+    listener.listen(1)
+    listener.settimeout(0.2)
+
+    start_at = wait_for_start(args)
+    samples = [0] * args.duration
+    packets = [0] * args.duration
+    end_at = start_at + args.duration
+    try:
+        while time.time() < end_at:
+            try:
+                conn, _ = listener.accept()
+            except socket.timeout:
+                continue
+            try:
+                conn.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
+                conn.settimeout(0.2)
+                while time.time() < end_at:
+                    try:
+                        payload = conn.recv(65535)
+                    except socket.timeout:
+                        continue
+                    except OSError:
+                        break
+                    if not payload:
+                        break
+                    index = int(time.time() - start_at)
+                    if 0 <= index < args.duration:
+                        samples[index] += len(payload)
+                        packets[index] += 1
+            finally:
+                conn.close()
+    finally:
+        listener.close()
+
+    result = {
+        "start_at": start_at,
+        "duration": args.duration,
+        "intervals_mbps": [value * 8.0 / 1_000_000.0 for value in samples],
+        "packets": packets,
+        "total_bytes": sum(samples),
+    }
+    output = Path(args.output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(result, separators=(",", ":")))
+
+
 def run_server(args):
+    if getattr(args, "transport", "udp") == "tcp":
+        run_tcp_server(args)
+        return
     start_at = wait_for_start(args)
     wait_until(start_at)
     samples = [0] * args.duration
@@ -62,7 +116,95 @@ def run_server(args):
     output.write_text(json.dumps(result, separators=(",", ":")))
 
 
+def run_tcp_client(args):
+    start_at = wait_for_start(args)
+    payload = bytes(args.payload_bytes)
+    packets_per_second = args.rate_kbps * 1000.0 / (8.0 * len(payload))
+    total_packets = round(packets_per_second * args.duration)
+    batch = max(1, min(16, round(packets_per_second / 100.0)))
+    spacing = batch / packets_per_second
+    end_at = start_at + args.duration
+
+    sock = None
+    while time.time() < end_at:
+        candidate = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            candidate.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            candidate.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1024 * 1024)
+            candidate.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            try:
+                candidate.bind(("0.0.0.0", args.source_port))
+            except OSError:
+                pass
+            candidate.settimeout(min(2.0, max(0.2, end_at - time.time())))
+            candidate.connect((args.destination, args.port))
+            sock = candidate
+            break
+        except OSError:
+            candidate.close()
+            time.sleep(0.1)
+
+    sent_bytes = 0
+    if sock is not None:
+        try:
+            wait_until(start_at)
+            sock.settimeout(0.2)
+            next_send = start_at
+            target_bytes = total_packets * len(payload)
+            chunk = payload * batch
+            while sent_bytes < target_bytes:
+                wait_until(next_send)
+                now = time.time()
+                if now >= end_at:
+                    break
+                remaining = target_bytes - sent_bytes
+                to_send = chunk if remaining >= len(chunk) else payload * (remaining // len(payload))
+                view = memoryview(to_send)
+                offset = 0
+                failed = False
+                while offset < len(view) and time.time() < end_at:
+                    try:
+                        written = sock.send(view[offset:])
+                    except socket.timeout:
+                        continue
+                    except OSError:
+                        failed = True
+                        break
+                    if written <= 0:
+                        failed = True
+                        break
+                    offset += written
+                    sent_bytes += written
+                if failed:
+                    break
+                next_send += spacing
+                now = time.time()
+                if now - next_send > 0.1:
+                    next_send = now
+        finally:
+            sock.close()
+
+    sent = sent_bytes // len(payload) if payload else 0
+    if args.output:
+        Path(args.output).write_text(
+            json.dumps(
+                {
+                    "start_at": start_at,
+                    "duration": args.duration,
+                    "sent_packets": sent,
+                    "target_packets": total_packets,
+                    "payload_bytes": len(payload),
+                    "sent_ratio": sent / total_packets if total_packets else 1.0,
+                },
+                separators=(",", ":"),
+            )
+        )
+
+
 def run_client(args):
+    if getattr(args, "transport", "udp") == "tcp":
+        run_tcp_client(args)
+        return
     start_at = wait_for_start(args)
     payload = bytes(args.payload_bytes)
     packets_per_second = args.rate_kbps * 1000.0 / (8.0 * len(payload))
@@ -113,6 +255,7 @@ def parse_args():
     subparsers = parser.add_subparsers(dest="role", required=True)
 
     server = subparsers.add_parser("server")
+    server.add_argument("--transport", choices=("udp", "tcp"), default="udp")
     server.add_argument("--port", type=int, required=True)
     server.add_argument("--start-at", type=float)
     server.add_argument("--start-file")
@@ -120,6 +263,7 @@ def parse_args():
     server.add_argument("--output", required=True)
 
     client = subparsers.add_parser("client")
+    client.add_argument("--transport", choices=("udp", "tcp"), default="udp")
     client.add_argument("--destination", required=True)
     client.add_argument("--port", type=int, required=True)
     client.add_argument("--source-port", type=int, required=True)

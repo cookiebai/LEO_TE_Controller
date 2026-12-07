@@ -517,11 +517,34 @@ def deploy_udp_probe(containers):
         list(executor.map(deploy, containers))
 
 
+NATIVE_PROTOCOLS = ("udp-native", "tcp-native")
+
+
+def normalize_protocols(protocol):
+    if isinstance(protocol, str):
+        return [protocol]
+    return list(protocol) if protocol else ["udp-native"]
+
+
+def is_native_protocol(protocol):
+    return protocol in NATIVE_PROTOCOLS
+
+
+def assign_flow_protocols(flows, protocols):
+    protos = normalize_protocols(protocols)
+    return {
+        flow["id"]: protos[index % len(protos)]
+        for index, flow in enumerate(flows)
+    }
+
+
 def start_phase_server(phase, flow, protocol, start_at, duration):
     paths = phase_paths(phase, flow["id"])
-    if protocol == "udp-native":
+    if is_native_protocol(protocol):
+        transport = "tcp" if protocol == "tcp-native" else "udp"
         command = (
             f"python3 {CONTAINER_UDP_PROBE} server "
+            f"--transport {transport} "
             f"--port {flow['port']} --start-file {start_at} "
             f"--duration {duration} --output {paths['server']} "
             f"2> {paths['server_error']}"
@@ -546,9 +569,11 @@ def start_phase_server(phase, flow, protocol, start_at, duration):
 def start_phase_client(phase, flow, duration, protocol, start_at):
     paths = phase_paths(phase, flow["id"])
     bandwidth_kbps = max(1, int(float(flow["demand"])))
-    if protocol == "udp-native":
+    if is_native_protocol(protocol):
+        transport = "tcp" if protocol == "tcp-native" else "udp"
         command = (
             f"python3 {CONTAINER_UDP_PROBE} client "
+            f"--transport {transport} "
             f"--destination {flow['dst_ip']} --port {flow['port']} "
             f"--source-port {flow['port'] + 10000} "
             f"--rate-kbps {bandwidth_kbps} --payload-bytes 1000 "
@@ -583,7 +608,7 @@ def read_container_file(container, path):
     return result.stdout
 
 
-def parse_server_intervals(flow, content, args):
+def parse_server_intervals(flow, content, args, protocol=None):
     try:
         document = json.loads(content)
     except json.JSONDecodeError as exc:
@@ -593,7 +618,10 @@ def parse_server_intervals(flow, content, args):
             f"receiver error for {flow['id']}: {document['error']}"
         )
 
-    if args.protocol == "udp-native":
+    flow_protocol = (
+        protocol if protocol is not None else normalize_protocols(args.protocol)[0]
+    )
+    if is_native_protocol(flow_protocol):
         samples = [
             float(value) for value in document.get("intervals_mbps", [])
         ]
@@ -686,15 +714,18 @@ def run_external_phase(redis_client, mode, cycle, args, flows):
     redis_client.set("te:mode", mode)
     kill_all_iperf()
     duration = max(10, int(args.measure_seconds))
-    if args.protocol == "udp-native":
+    protocols = normalize_protocols(args.protocol)
+    flow_protocols = assign_flow_protocols(flows, protocols)
+    uses_native = all(is_native_protocol(proto) for proto in protocols)
+    if uses_native:
         deploy_udp_probe(
             {flow["src"] for flow in flows}
             | {flow["dst"] for flow in flows}
         )
     # Docker's exec API can take an unpredictable amount of time to create 48
-    # detached processes. Native UDP workers therefore wait on a shared-file
+    # detached processes. Native workers therefore wait on a shared-file
     # barrier that is released only after every worker has been launched.
-    if args.protocol == "udp-native":
+    if uses_native:
         start_token = f"{CONTAINER_RESULT_DIR}/{phase}.start"
     else:
         start_token = time.time() + 30.0
@@ -704,7 +735,7 @@ def run_external_phase(redis_client, mode, cycle, args, flows):
                 lambda flow: start_phase_server(
                     phase,
                     flow,
-                    args.protocol,
+                    flow_protocols[flow["id"]],
                     start_token,
                     duration,
                 ),
@@ -719,13 +750,13 @@ def run_external_phase(redis_client, mode, cycle, args, flows):
                     phase,
                     flow,
                     duration,
-                    args.protocol,
+                    flow_protocols[flow["id"]],
                     start_token,
                 ),
                 flows,
             )
         )
-    if args.protocol == "udp-native":
+    if uses_native:
         start_at = time.time() + 5.0
         release_container = min(
             {flow["src"] for flow in flows}
@@ -750,11 +781,11 @@ def run_external_phase(redis_client, mode, cycle, args, flows):
     else:
         start_at = start_token
     print(
-        f"[{mode}_{cycle}] 24 synchronized receiver-side sessions, "
-        f"protocol={args.protocol}, duration={duration}s",
+        f"[{mode}_{cycle}] {len(flows)} synchronized receiver-side sessions, "
+        f"protocol={'+'.join(protocols)}, duration={duration}s",
         flush=True,
     )
-    if args.protocol == "udp-native":
+    if uses_native:
         time.sleep(max(0.0, start_at + duration + 2.0 - time.time()))
     else:
         time.sleep(duration + 10)
@@ -778,10 +809,11 @@ def run_external_phase(redis_client, mode, cycle, args, flows):
                     flow,
                     future.result(),
                     args,
+                    protocol=flow_protocols[flow["id"]],
                 )
             except Exception as exc:
                 errors.append(str(exc))
-    if args.protocol == "udp-native":
+    if uses_native:
         with ThreadPoolExecutor(max_workers=12) as executor:
             futures = {
                 executor.submit(
@@ -807,12 +839,25 @@ def run_external_phase(redis_client, mode, cycle, args, flows):
         )
 
     result = summarize_phase(phase, flow_samples)
+    for flow_id, flow_summary in result["flows"].items():
+        flow_summary["protocol"] = flow_protocols[flow_id]
+    udp_native_flows = [
+        flow for flow in flows if flow_protocols[flow["id"]] == "udp-native"
+    ]
+    udp_client_stats = {
+        flow["id"]: client_stats[flow["id"]]
+        for flow in udp_native_flows
+        if flow["id"] in client_stats
+    }
     if client_stats:
+        result["sender_flows"] = client_stats
+    if udp_client_stats:
         actual_sent_mbps = sum(
-            stats["sent_mbps"] for stats in client_stats.values()
+            stats["sent_mbps"] for stats in udp_client_stats.values()
         )
         nominal_sent_mbps = (
-            sum(max(1, int(float(flow["demand"]))) for flow in flows) / 1000.0
+            sum(max(1, int(float(flow["demand"]))) for flow in udp_native_flows)
+            / 1000.0
         )
         sent_load_ratio = (
             actual_sent_mbps / nominal_sent_mbps
@@ -824,15 +869,14 @@ def run_external_phase(redis_client, mode, cycle, args, flows):
                 "nominal_sent_mbps": nominal_sent_mbps,
                 "actual_sent_mbps": actual_sent_mbps,
                 "sent_load_ratio": sent_load_ratio,
-                "sender_flows": client_stats,
+                "min_flow_sent_ratio": min(
+                    stats["sent_ratio"] for stats in udp_client_stats.values()
+                ),
             }
-        )
-        result["min_flow_sent_ratio"] = min(
-            stats["sent_ratio"] for stats in client_stats.values()
         )
     output_path = RESULT_DIR / f"{mode}_{cycle}.json"
     output_path.write_text(json.dumps(result, indent=2, sort_keys=True))
-    if client_stats and (
+    if udp_client_stats and (
         result["sent_load_ratio"] < args.min_sent_load_ratio
         or result["min_flow_sent_ratio"] < args.min_sent_load_ratio
     ):
@@ -845,7 +889,7 @@ def run_external_phase(redis_client, mode, cycle, args, flows):
     sender_summary = (
         f"sent={result['actual_sent_mbps']:.2f}/"
         f"{result['nominal_sent_mbps']:.2f} Mbps "
-        if client_stats
+        if udp_client_stats
         else ""
     )
     print(
@@ -1044,9 +1088,10 @@ def parse_args():
     parser.add_argument("--min-samples", type=int, default=5)
     parser.add_argument(
         "--protocol",
-        choices=("udp-native", "udp", "tcp"),
-        default="udp-native",
-        help="measurement transport; udp-native avoids iperf3 TCP-control loss",
+        action="append",
+        choices=("udp-native", "tcp-native", "udp", "tcp"),
+        default=None,
+        help="measurement transport (repeatable); udp-native/tcp-native use Python probe",
     )
     parser.add_argument("--target-low-percent", type=float, default=17)
     parser.add_argument("--target-high-percent", type=float, default=23)
@@ -1103,6 +1148,10 @@ def parse_args():
         ),
     )
     args = parser.parse_args()
+    protocols = args.protocol or ["udp-native"]
+    if len({is_native_protocol(proto) for proto in protocols}) > 1:
+        parser.error("cannot mix native protocols with iperf3 protocols")
+    args.protocol = protocols[0] if len(protocols) == 1 else protocols
     if args.cycles < 1 or args.expected_flows < 1:
         parser.error("cycles and expected-flows must be positive")
     if args.measure_seconds < 10 or args.warmup_samples < 0 or args.min_samples < 1:
@@ -1128,12 +1177,13 @@ def write_checkpoint(args, experiment, cycles, complete=False):
         for cycle in cycles
         for phase in ("baseline", "te")
     )
+    has_udp_native = "udp-native" in normalize_protocols(args.protocol)
     paired_load_valid = bool(cycles) and all(
         abs(cycle["te"]["actual_sent_mbps"] / cycle["baseline"]["actual_sent_mbps"] - 1)
         * 100
         <= args.max_paired_sent_difference_percent
         for cycle in cycles
-        if args.protocol == "udp-native"
+        if has_udp_native
     )
     result = {
         "experiment": experiment,
@@ -1258,7 +1308,7 @@ def main(args=None):
 
     cycles = []
     experiment = {
-        "protocol": args.protocol,
+        "protocol": "+".join(normalize_protocols(args.protocol)),
         "cycles": args.cycles,
         "expected_flows": args.expected_flows,
         "measure_seconds": args.measure_seconds,

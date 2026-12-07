@@ -1,5 +1,6 @@
 from abort_request import request_abort
 from measurement_records import existing_runs,measurement_record
+from measurement_profile import measurement_profile
 import concurrent.futures, hashlib, importlib.util, json, os, signal, subprocess, sys, time, traceback
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent;LAB=Path('/home/lenovo/bxr_lab');CTRL=LAB/'LEO_TE_Controller'
@@ -89,18 +90,20 @@ def run():
  if failed:raise RuntimeError(f'{len(failed)} of 1200 nodes failed complete-prefix FIB verification after retry')
  (ROOT/'all-node-fib-passed').touch()
  state('all_1200_fibs_passed',expected_business_prefixes=len(prefixes),min_prefixes=min(r['prefixes'] for r in results))
+ adm=json.loads((ROOT/'resource-admission.json').read_text());profile=measurement_profile(adm,SCALE,CTRL,LAB,ROOT)
  state('ready_for_benchmark_request',satellites=1200)
  while not (ROOT/'benchmark-requested').exists():guard();time.sleep(5)
  # Run measurement as the original user in the same aggregate resource slice.
  bounded=ROOT/'bounded_python';bounded.mkdir(exist_ok=True)
  (bounded/'sitecustomize.py').write_text('''import concurrent.futures\n_original_init=concurrent.futures.ThreadPoolExecutor.__init__\ndef _bounded(self,max_workers=None,*args,**kwargs):\n return _original_init(self,min(4,max_workers or 4),*args,**kwargs)\nconcurrent.futures.ThreadPoolExecutor.__init__=_bounded\n''')
  env=dict(TE_PRESERVE_EXITED_CONTAINERS='1',TE_TMP_RESULT_DIR=str(ROOT/'measurement-tmp'),OPENSN_NETWORK_CONTAINER='opensn_node_daemon',NO_PROXY='127.0.0.1,localhost',no_proxy='127.0.0.1,localhost',TOPO_SNIFF_WORKERS='4',TOPO_HOST_COMMAND_TIMEOUT='180',OPENBLAS_NUM_THREADS='2',OMP_NUM_THREADS='2',MKL_NUM_THREADS='2',PYTHONPATH=str(bounded)+os.pathsep+str(CTRL),PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION='python',TMPDIR=str(LAB/'tmp'))
- argv=['docker','run','--rm','--name','bxr1200-measure-launch-20261121d','--label','opensn.trial=20261121_controlfix','--privileged','--pid','host','--network','host','--cpuset-cpus','16-31','--cpus','0.3','--memory','128m','--entrypoint','nsenter','ubuntu:22.04','-t','1','-m','-p','--','/bin/systemd-run','--unit=bxr1200-20261121d-measure','--slice=bxr1200-20261121d.slice','--uid=lenovo','--gid=lenovo','--property=SupplementaryGroups=docker','--property=CPUQuota=200%','--property=CPUWeight=10000','--property=AllowedCPUs=16-31','--property=MemoryMax=8G','--property=Nice=15','--working-directory='+str(CTRL),'--wait','--pipe','--collect']
+ argv=['docker','run','--rm','--name','bxr1200-measure-launch-20261121d','--label','opensn.trial=20261121_controlfix','--privileged','--pid','host','--network','host','--cpuset-cpus','16-31','--cpus','0.3','--memory','128m','--entrypoint','nsenter','ubuntu:22.04','-t','1','-m','-p','--','/bin/systemd-run','--unit=bxr1200-20261121d-measure','--slice=bxr1200-20261121d.slice','--uid=lenovo','--gid=lenovo','--property=SupplementaryGroups=docker','--property=CPUQuota='+profile['quota'],'--property=CPUWeight=10000','--property=AllowedCPUs=16-31','--property=MemoryMax=8G','--property=Nice=15','--working-directory='+str(CTRL),'--wait','--pipe','--collect']
+ env['TE_PROTOCOLS']=profile['protocols']
  argv.extend('--setenv='+k+'='+v for k,v in env.items())
- argv.extend([str(CTRL/'lab.sh'),'benchmark','--scale',SCALE,'--load','72000','--cycles','3','--seconds','60'])
+ argv.extend(profile['command'])
  (ROOT/'measurement-command.json').write_text(json.dumps(argv,indent=2))
  before=existing_runs(CTRL)
- state('benchmark_starting',scale=SCALE,satellites=1200,flows=24,offered_load_kbps=72000,cycles=3,seconds_per_phase=60)
+ state('benchmark_starting',scale=SCALE,satellites=1200,**{k:profile[k] for k in ('flows','offered_load_kbps','cycles','seconds_per_phase')})
  with (ROOT/'benchmark.log').open('w') as out:
   proc=subprocess.Popen(argv,stdout=out,stderr=subprocess.STDOUT)
   try:
