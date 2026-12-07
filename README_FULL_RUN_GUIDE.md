@@ -1,5 +1,7 @@
 > 历史文档：包含已过期的绝对路径、挂载和清理步骤，请勿直接执行。当前完整流程见 [统一手动流程](README_WORKFLOW.md)。
 
+> 历史版本说明：本文保留原实验记录及当时操作。当前课题内部采用 IPv6 + IS-IS Level-2，请使用 [最新流程](README_WORKFLOW.md) 和 [IPv6/IS-IS说明](README_IPV6_INTERNAL.md)，不要复制旧协议命令。
+
 # OpenSN + SRv6-TE 完整运行步骤（历史吞吐量流程）
 
 更新日期：2026-10-07

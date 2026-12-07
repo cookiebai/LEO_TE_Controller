@@ -1,4 +1,4 @@
-"""Trial-owned OSPF socket control; never runs inside the connection guard."""
+"""Trial-owned IS-IS socket control; never runs inside the connection guard."""
 import concurrent.futures, ipaddress, json, os, re, stat, subprocess, time
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
@@ -17,12 +17,44 @@ def valid(row):
  try:return row['id'] in (Path('/proc')/str(row['pid'])/'cgroup').read_text() and SLICE in (Path('/proc')/str(row['pid'])/'cgroup').read_text()
  except OSError:return False
 
+def net_for(instance_id):
+ if not re.fullmatch(r'[0-9a-fA-F]{8}',instance_id):
+  raise ValueError('IS-IS requires an eight-digit OpenSN instance ID')
+ return f'49.0001.0001.{instance_id[:4].lower()}.{instance_id[4:].lower()}.00'
+
 def batch_for(row,active):
- # Each emulated satellite link has exactly two endpoints: no DR is needed.
- lines=['ipv6 prefix-list OPENSN_CONNECTED seq 10 permit fd10::/16 le 128','ipv6 prefix-list OPENSN_CONNECTED seq 20 permit fd30::/16 le 128','route-map OPENSN_CONNECTED permit 10',' match ipv6 address prefix-list OPENSN_CONNECTED','exit','router ospf6',' redistribute connected route-map OPENSN_CONNECTED',' timers throttle spf 1000 2000 10000','exit']
+ # All satellites belong to the same Level-2 domain. No adjacency is enabled
+ # until the temporary FIB gates have been installed on every router.
+ lines=['ipv6 prefix-list OPENSN_CONNECTED seq 10 permit fd10::/16 le 128',
+        'ipv6 prefix-list OPENSN_CONNECTED seq 20 permit fd30::/16 le 128',
+        'route-map OPENSN_CONNECTED permit 10',' match ipv6 address prefix-list OPENSN_CONNECTED','exit',
+        'router isis OPENSN',' is-type level-2-only',' metric-style wide',
+        ' spf-interval level-2 2',' redistribute ipv6 connected level-2 route-map OPENSN_CONNECTED',
+        ' net '+net_for(row['instance_id']),'exit']
  for name in sorted(row['interfaces']):
-  lines+=['interface '+name,' ipv6 ospf6 network point-to-point',(' no' if active else '')+' ipv6 ospf6 passive',' ipv6 ospf6 area 0.0.0.0','exit']
+  lines+=['interface '+name]
+  if active:
+   lines+=[' ipv6 router isis OPENSN',' isis circuit-type level-2-only',' isis network point-to-point',' no isis passive']
+  else:
+   lines+=[' no ipv6 router isis OPENSN']
+  lines+=['exit']
  return '\n'.join(lines)+'\n'
+
+def readback_ok(row,active,config):
+ blocks=dict(re.findall(r'^interface (\S+)\n((?:[ \t].*\n)*)',config,re.M))
+ router=dict(re.findall(r'^router isis (\S+)\n((?:[ \t].*\n)*)',config,re.M)).get('OPENSN','')
+ if not all(x in router for x in ('is-type level-2-only','net '+net_for(row['instance_id']),'spf-interval level-2 2','redistribute ipv6 connected level-2 route-map OPENSN_CONNECTED')):
+  return False
+ if 'metric-style narrow' in router or 'metric-style transition' in router:return False
+ if not all(x in config for x in ('ipv6 prefix-list OPENSN_CONNECTED seq 10 permit fd10::/16 le 128','ipv6 prefix-list OPENSN_CONNECTED seq 20 permit fd30::/16 le 128','route-map OPENSN_CONNECTED permit 10','match ipv6 address prefix-list OPENSN_CONNECTED')):return False
+ # Confirm exactly the expected IS-IS interfaces are active, and no IPv4
+ # address-family was configured.
+ attached={name for name,block in blocks.items() if re.search(r'^\s*ipv6 router isis OPENSN\s*$',block,re.M)}
+ if attached!=(set(row['interfaces']) if active else set()):return False
+ if any(re.search(r'^\s*ip router isis ',b,re.M) for b in blocks.values()):return False
+ return all('isis network point-to-point' in blocks[name] and
+            'isis circuit-type level-2-only' in blocks[name] and
+            not re.search(r'^\s*isis passive\s*$',blocks[name],re.M) for name in attached)
 
 def persist(row,active):
  base=Path('/proc')/str(row['pid'])/'root/etc/frr';path=base/'frr.conf'
@@ -30,20 +62,22 @@ def persist(row,active):
  backup=ROOT/'config-backups';backup.mkdir(exist_ok=True)
  saved=backup/(row['instance_id']+'.conf')
  if not saved.exists():saved.write_text(original)
- # Preserve non-OSPF configuration and the router's unique identifier.
- lines=[];section=None
+ # Replace generated IS-IS blocks, preserve all other daemon/Zebra settings.
+ lines=[];section=None;skip=False
  for line in original.splitlines():
   stripped=line.strip()
-  if stripped.startswith('interface '):section=stripped.split()[1]
-  elif stripped=='router ospf6':section='ospf6'
-  elif stripped in ('exit','!','end'):section=None
-  if section in row['interfaces'] and stripped.startswith(('ipv6 ospf6 ','no ipv6 ospf6 ')):continue
-  if section=='ospf6' and stripped.startswith(('redistribute connected','timers throttle spf')):continue
+  if not line.startswith((' ','\t')):
+   if stripped in ('router isis OPENSN','route-map OPENSN_CONNECTED permit 10'):
+    skip=True;section=None;continue
+   if stripped.startswith('ipv6 prefix-list OPENSN_CONNECTED '):continue
+   if stripped in ('exit','!') and skip:
+    skip=False;continue
+   skip=False
+   section=stripped.split()[1] if stripped.startswith('interface ') else None
+  if skip:continue
+  if section in row['interfaces'] and stripped.startswith(('ipv6 router isis ','isis ','no ipv6 router isis ','no isis ')):continue
   if stripped!='end':lines.append(line)
- router_id=int(row['instance_id'],16)
- router_id='.'.join(str((router_id>>shift)&255) for shift in (24,16,8,0))
- batch=batch_for(row,active).replace('router ospf6\n','router ospf6\n ospf6 router-id '+router_id+'\n',1)
- text='\n'.join(lines)+'\n'+batch+'!\nend\n'
+ text='\n'.join(lines)+'\n'+batch_for(row,active)+'!\nend\n'
  temp=base/('.opensn-control-'+row['instance_id']);temp.write_text(text)
  os.chmod(temp,stat.S_IMODE(properties.st_mode));os.chown(temp,properties.st_uid,properties.st_gid);os.replace(temp,path)
 
@@ -52,18 +86,12 @@ def configure(row,active):
  try:
   if not valid(row):raise RuntimeError('Container PID/cgroup identity mismatch')
   batches=ROOT/'control-batches';batches.mkdir(exist_ok=True);batch=batches/(row['instance_id']+'.cfg');batch.write_text(batch_for(row,active))
-  prefix=['vtysh','--vty_socket',f"/proc/{row['pid']}/root/run/frr",'-d','ospf6d']
+  prefix=['vtysh','--vty_socket',f"/proc/{row['pid']}/root/run/frr",'-d','isisd']
   p=subprocess.run(prefix+['-f',str(batch)],capture_output=True,text=True,timeout=20)
-  if p.returncode:raise RuntimeError('OSPF configure: '+p.stderr[-800:]+p.stdout[-800:])
+  if p.returncode:raise RuntimeError('IS-IS configure: '+p.stderr[-800:]+p.stdout[-800:])
   q=subprocess.run(prefix+['-c','show running-config'],capture_output=True,text=True,timeout=15)
-  config=q.stdout
-  blocks=dict(re.findall(r'^interface (\S+)\n((?:[ \t].*\n)*)',config,re.M))
-  ok=q.returncode==0 and all(
-   'ipv6 ospf6 area 0.0.0.0' in blocks.get(name,'')
-   and 'ipv6 ospf6 network point-to-point' in blocks.get(name,'')
-   and ('ipv6 ospf6 passive' in blocks.get(name,'')) != active
-   for name in row['interfaces']) and 'timers throttle spf 1000 2000 10000' in config
-  if not ok:raise RuntimeError('OSPF readback mismatch: '+q.stdout[-1500:])
+  ok=q.returncode==0 and readback_ok(row,active,q.stdout)
+  if not ok:raise RuntimeError('IS-IS readback mismatch: '+q.stdout[-1500:])
   if not valid(row):raise RuntimeError('PID identity changed before persistence')
   persist(row,active);result.update(verified=True,stdout=q.stdout)
  except Exception as exc:result.update(verified=False,error=repr(exc))
@@ -71,10 +99,10 @@ def configure(row,active):
 
 def sample_neighbors(row):
  if not valid(row):return {'error':'identity changed'}
- prefix=['vtysh','--vty_socket',f"/proc/{row['pid']}/root/run/frr",'-d','ospf6d']
+ prefix=['vtysh','--vty_socket',f"/proc/{row['pid']}/root/run/frr",'-d','isisd']
  try:
-  p=subprocess.run(prefix+['-c','show ipv6 ospf6 neighbor json'],capture_output=True,text=True,timeout=8)
-  return {'instance_id':row['instance_id'],'neighbors':json.loads(p.stdout)}
+  p=subprocess.run(prefix+['-c','show isis neighbor'],capture_output=True,text=True,timeout=8)
+  return {'instance_id':row['instance_id'],'neighbors':p.stdout}
  except Exception as exc:return {'instance_id':row['instance_id'],'error':repr(exc)}
 
 def run():
@@ -108,7 +136,7 @@ def run():
   if not active:
    import fib_admission
    fib_admission.run(True)
-   (ROOT/'runtime/share/ospf-active').write_text(str(time.time()))
+   (ROOT/'runtime/share/isis-active').write_text(str(time.time()))
    (ROOT/'all-prepared').touch()
   else:(ROOT/'all-activated').touch()
  (ROOT/'control-finished').touch()

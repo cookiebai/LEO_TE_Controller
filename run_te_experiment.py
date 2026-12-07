@@ -239,10 +239,10 @@ def kill_all_iperf():
         list(executor.map(kill_container_iperf, containers))
 
 
-def container_ospf_health(container):
+def container_isis_health(container):
     command = (
-        "routes=$(ip -6 route show proto ospf | wc -l); "
-        "if ps -C ospf6d -o stat= 2>/dev/null | "
+        "routes=$(ip -6 route show proto isis | wc -l); "
+        "if ps -C isisd -o stat= 2>/dev/null | "
         "grep -qv '^[[:space:]]*Z'; then live=1; else live=0; fi; "
         "printf '%s %s\\n' \"$live\" \"$routes\""
     )
@@ -258,31 +258,31 @@ def container_ospf_health(container):
     return {"container": container, "live": live, "routes": routes}
 
 
-def repair_container_ospf(container):
+def repair_container_isis(container):
     command = (
         "stamp=$(date +%s); "
-        "if ! ps -C ospf6d -o stat= 2>/dev/null | "
+        "if ! ps -C isisd -o stat= 2>/dev/null | "
         "grep -qv '^[[:space:]]*Z'; then "
-        "[ -e /var/run/frr/ospf6d.pid ] && "
-        "mv /var/run/frr/ospf6d.pid /var/run/frr/ospf6d.pid.stale.$stamp; "
-        "[ -S /var/run/frr/ospf6d.vty ] && "
-        "mv /var/run/frr/ospf6d.vty /var/run/frr/ospf6d.vty.stale.$stamp; "
-        "/usr/lib/frr/ospf6d -d -F traditional -A 127.0.0.1 || exit 1; "
+        "[ -e /var/run/frr/isisd.pid ] && "
+        "mv /var/run/frr/isisd.pid /var/run/frr/isisd.pid.stale.$stamp; "
+        "[ -S /var/run/frr/isisd.vty ] && "
+        "mv /var/run/frr/isisd.vty /var/run/frr/isisd.vty.stale.$stamp; "
+        "/usr/lib/frr/isisd -d -F traditional -A 127.0.0.1 || exit 1; "
         "sleep 1; "
         "fi; "
-        "if [ -e /share/ospf-active ]; then vtysh -b; else test -s /etc/frr/batch.txt && vtysh -d ospf6d -f /etc/frr/batch.txt; fi || exit 1"
+        "if [ -e /share/isis-active ]; then vtysh -b; else test -s /etc/frr/batch.txt && vtysh -d isisd -f /etc/frr/batch.txt; fi || exit 1"
     )
     run(["docker", "exec", container, "sh", "-c", command], timeout=20)
 
 
-def ensure_ospf_health(min_routes=100, timeout_seconds=60):
+def ensure_isis_health(min_routes=100, timeout_seconds=60):
     containers = satellite_containers()
     if not containers:
         raise RuntimeError("no running Satellite containers")
 
     def scan():
         with ThreadPoolExecutor(max_workers=min(16, len(containers))) as executor:
-            return list(executor.map(container_ospf_health, containers))
+            return list(executor.map(container_isis_health, containers))
 
     health = scan()
     needs_repair = [
@@ -290,9 +290,9 @@ def ensure_ospf_health(min_routes=100, timeout_seconds=60):
         if not item["live"] or item["routes"] < min_routes
     ]
     if needs_repair:
-        print(f"repairing incomplete ospf configuration on {len(needs_repair)} nodes", flush=True)
+        print(f"repairing incomplete isis configuration on {len(needs_repair)} nodes", flush=True)
         with ThreadPoolExecutor(max_workers=min(16, len(needs_repair))) as executor:
-            list(executor.map(repair_container_ospf, needs_repair))
+            list(executor.map(repair_container_isis, needs_repair))
 
     deadline = time.monotonic() + timeout_seconds
     while True:
@@ -303,24 +303,24 @@ def ensure_ospf_health(min_routes=100, timeout_seconds=60):
         ]
         if not unhealthy:
             print(
-                f"OSPF health passed: {len(health)}/{len(containers)} "
+                f"IS-IS health passed: {len(health)}/{len(containers)} "
                 f"nodes, min_routes={min(item['routes'] for item in health)}",
                 flush=True,
             )
             return health
         if time.monotonic() >= deadline:
-            raise RuntimeError(f"OSPF health did not converge: {unhealthy}")
-        print(f"waiting for OSPF: unhealthy={len(unhealthy)}", flush=True)
+            raise RuntimeError(f"IS-IS health did not converge: {unhealthy}")
+        print(f"waiting for IS-IS: unhealthy={len(unhealthy)}", flush=True)
         time.sleep(5)
 
 
-def reconfigure_all_ospf():
+def reconfigure_all_isis():
     containers = satellite_containers()
     if not containers:
         raise RuntimeError("no running Satellite containers")
-    print(f"rebuilding complete ospf interface configuration on {len(containers)} nodes", flush=True)
+    print(f"rebuilding complete isis interface configuration on {len(containers)} nodes", flush=True)
     with ThreadPoolExecutor(max_workers=min(16, len(containers))) as executor:
-        list(executor.map(repair_container_ospf, containers))
+        list(executor.map(repair_container_isis, containers))
 
 
 def select_reachable_destination(flow):
@@ -380,7 +380,7 @@ def select_reachable_destination(flow):
         if ping.returncode == 0:
             return candidate
     raise RuntimeError(
-        f"no OSPF-reachable receiver IPv6 for {flow['id']} "
+        f"no IS-IS-reachable receiver IPv6 for {flow['id']} "
         f"({flow['src']} -> {flow['dst']}), candidates={candidates}"
     )
 
@@ -1235,7 +1235,7 @@ def main(args=None):
     standard_state = freeze_standard()
     time.sleep(6)
     kill_all_iperf()
-    ospf_health = ensure_ospf_health()
+    isis_health = ensure_isis_health()
 
     if not args.keep_existing_controller:
         stopped = stop_existing_controllers()
@@ -1315,10 +1315,10 @@ def main(args=None):
         "standard": standard_state,
         "scenario": redis_client.hgetall("te:experiment:scenario"),
         "host_resources_at_start": host_resources,
-        "ospf": {
-            "nodes": len(ospf_health),
-            "min_routes": min(item["routes"] for item in ospf_health),
-            "max_routes": max(item["routes"] for item in ospf_health),
+        "isis": {
+            "nodes": len(isis_health),
+            "min_routes": min(item["routes"] for item in isis_health),
+            "max_routes": max(item["routes"] for item in isis_health),
         },
         "report_only": args.report_only,
     }

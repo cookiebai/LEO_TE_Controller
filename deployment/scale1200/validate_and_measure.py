@@ -1,6 +1,8 @@
 from abort_request import request_abort
 from measurement_records import existing_runs,measurement_record
 from measurement_profile import measurement_profile
+import inspect
+from isis_state import up_interfaces
 import concurrent.futures, hashlib, importlib.util, json, os, signal, subprocess, sys, time, traceback
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent;LAB=Path('/home/lenovo/bxr_lab');CTRL=LAB/'LEO_TE_Controller'
@@ -18,11 +20,12 @@ def guard():
   if time.time()-row['time']<20 and not row.get('consecutive_bad'):return
   if time.monotonic()>deadline:raise RuntimeError('Protection health did not recover; stop new work')
   time.sleep(2)
-REMOTE=r'''import hashlib,json,subprocess,time
+REMOTE=inspect.getsource(up_interfaces)+r'''
+import hashlib,json,subprocess,time
 start=time.time(); result={}
 try:
  expected=set(json.load(open('/share/expected-prefixes.json')))
- ps=subprocess.run(['ps','-C','ospf6d','-o','stat='],capture_output=True,text=True,timeout=2)
+ ps=subprocess.run(['ps','-C','isisd','-o','stat='],capture_output=True,text=True,timeout=2)
  result['live']=any(v and not v.startswith('Z') for v in ps.stdout.split())
  p=subprocess.run(['timeout','-k','1s','4s','ip','-j','-6','route','show'],capture_output=True,text=True,timeout=6)
  result['returncode']=p.returncode
@@ -31,9 +34,9 @@ try:
  import os
  topology=json.load(open('/share/topo/'+os.uname().nodename))
  expected_interfaces={name for name,end in topology['end_infos'].items() if end.get('type')=='Satellite'}
- query=subprocess.run(['timeout','-k','1s','8s','vtysh','-d','ospf6d','-c','show ipv6 ospf6 neighbor json'],capture_output=True,text=True,timeout=10)
- neighbors=json.loads(query.stdout)['neighbors'] if query.returncode==0 else []
- full_interfaces={v.get('interfaceName','').split(':')[0] for v in neighbors if v.get('state','').lower().startswith('full')}
+ query=subprocess.run(['timeout','-k','1s','8s','vtysh','-d','isisd','-c','show isis neighbor'],capture_output=True,text=True,timeout=10)
+ if query.returncode:raise RuntimeError('IS-IS adjacency query failed: '+query.stderr)
+ full_interfaces=up_interfaces(query.stdout)
  result.update(expected_adjacencies=len(expected_interfaces),full_adjacencies=len(full_interfaces),missing_adjacencies=len(expected_interfaces-full_interfaces),neighbor_returncode=query.returncode)
  result.update(prefixes=len(prefixes),expected=len(expected),missing=len(missing),missing_examples=missing[:10],fib_prefix_sha256=hashlib.sha256('\n'.join(sorted(prefixes)).encode()).hexdigest())
 except Exception as exc:result['error']=repr(exc)

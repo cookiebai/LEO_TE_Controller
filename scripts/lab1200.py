@@ -13,7 +13,7 @@ from deployment.scale1200.memory_policy import FORMAL_MEMORY_WARN_GIB,FORMAL_MEM
 from deployment.scale1200.measurement_records import verified_record_directory
 BASE=LAB/'runtime/scale-tests/40x30';SOURCE=BASE/'20261121_controlfix';BACKEND=ROOT/'deployment/scale1200'
 POINTER=BASE/'manual1200-current.json';PYTHON=LAB/'.venv/bin/python'
-IMAGES=['realssd/satellite-router:latest','realssd/satellite-router:ipv6-20261207','realssd/ground-station:ipv6-20261207','realssd/opensn_etcd','ubuntu:22.04']
+IMAGES=['realssd/satellite-router:latest','realssd/satellite-router:isis-ipv6-staged-20261207','realssd/ground-station:isis-ipv6-20261207','realssd/opensn_etcd','ubuntu:22.04']
 SCALES=('40x30','60x20')
 class Failure(RuntimeError):pass
 
@@ -56,6 +56,7 @@ def current():
 
 def preflight(probe=False,demo=False,scale='40x30',unlock_pcores=False,allow_current_ram=False,isl_mbps=None,ground_mbps=None,workload='24',load_mbps=None,protocols=None):
  result=check(SOURCE/'connection-guard.jsonl');errors=[];warnings=[]
+ result['routing_protocol']='isis-level2-ipv6'
  parameters=scale_parameters(scale);result.update(parameters);slug=scale.replace('x','_')
  if unlock_pcores:result['unlock_pcores']=True
  for name,value in [('isl_bandwidth_bps',isl_mbps),('ground_bandwidth_bps',ground_mbps),('load_mbps',load_mbps)]:

@@ -76,7 +76,7 @@ class Protected1200Tests(unittest.TestCase):
    p=Path(d)/'manual1200_test';p.mkdir();lab1200.snapshot(p,'testtoken',{'total_memory_gib':64})
    for f in p.glob('*.py'):ast.parse(f.read_text())
    deploy=(p/'deploy.py').read_text();self.assertIn("TRIAL='manual1200_test'",deploy);self.assertIn('bxr1200-testtoken.slice',deploy)
-   control=(p/'control_ospf.py').read_text();self.assertIn('fib_admission.run(True)',control)
+   control=(p/'control_isis.py').read_text();self.assertIn('fib_admission.run(True)',control)
    self.assertNotIn('activation-pause.json',(p/'finish_admission.py').read_text())
    validator=(p/'validate_and_measure.py').read_text();self.assertLess(validator.index("while not (ROOT/'benchmark-requested')"),validator.index("state('benchmark_starting'"))
    self.assertIn('MemoryMax=56G',(p/'setup_host.sh').read_text())

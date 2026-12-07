@@ -1,7 +1,8 @@
 from abort_request import request_abort
 import concurrent.futures,json,os,signal,subprocess,time,traceback
 from pathlib import Path
-import control_ospf as c
+import control_isis as c
+from isis_state import up_interfaces
 ROOT=c.ROOT
 
 def state(stage,**kw):
@@ -11,9 +12,9 @@ def adjacency(row):
  c.gate();result=dict(instance_id=row['instance_id'])
  try:
   if not c.valid(row):raise RuntimeError('PID identity changed')
-  p=subprocess.run(['vtysh','--vty_socket',f"/proc/{row['pid']}/root/run/frr",'-d','ospf6d','-c','show ipv6 ospf6 neighbor json'],capture_output=True,text=True,timeout=15)
-  data=json.loads(p.stdout)['neighbors'] if p.returncode==0 else []
-  full={n.get('interfaceName','').split(':')[0] for n in data if n.get('state','').lower().startswith('full')};missing=set(row['interfaces'])-full
+  p=subprocess.run(['vtysh','--vty_socket',f"/proc/{row['pid']}/root/run/frr",'-d','isisd','-c','show isis neighbor'],capture_output=True,text=True,timeout=15)
+  if p.returncode:raise RuntimeError('IS-IS adjacency query failed: '+p.stderr)
+  full=up_interfaces(p.stdout);missing=set(row['interfaces'])-full
   result.update(expected=len(row['interfaces']),full=len(full),missing=sorted(missing),healthy=not missing,returncode=p.returncode)
  except Exception as exc:result.update(healthy=False,error=repr(exc))
  return result
@@ -21,7 +22,7 @@ def adjacency(row):
 def run():
  state('waiting_for_all_temporary_fib_gates')
  while not (ROOT/'fib-gate-held').exists():c.gate();time.sleep(5)
- state('waiting_for_all_ospf_activations')
+ state('waiting_for_all_isis_activations')
  while not (ROOT/'all-activated').exists():
   c.gate()
   if (ROOT/'deployment-failed').exists():raise RuntimeError((ROOT/'deployment-failed').read_text())

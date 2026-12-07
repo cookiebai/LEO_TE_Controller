@@ -11,7 +11,7 @@ def roles():
  for p in Path('/proc').glob('[0-9]*'):
   try:
    role=(p/'comm').read_text().strip()
-   if role not in {'zebra','ospf6d','entrypoint','NodeDaemon','etcd'} or CG not in (p/'cgroup').read_text():continue
+   if role not in {'zebra','isisd','entrypoint','NodeDaemon','etcd'} or CG not in (p/'cgroup').read_text():continue
    v=(p/'stat').read_text().rsplit(')',1)[1].split();rows[int(p.name)]=(role,int(v[11]),int(v[12]),int(v[19]))
    if role=='zebra' and sum(t.get('role')=='zebra' for t in threads)<8:
     for t in p.joinpath('task').iterdir():threads.append(dict(pid=int(p.name),tid=int(t.name),role=role,comm=read(t/'comm'),wchan=read(t/'wchan'),stack=read(t/'stack')))

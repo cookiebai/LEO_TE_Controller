@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Native 1200-node IPv6+OSPF + 16-source (6784 flows) + IPv6-over-SRv6 0-1 MILP TE runner."""
+"""Native 1200-node IPv6+IS-IS + 16-source (6784 flows) + IPv6-over-SRv6 0-1 MILP TE runner."""
 
 import argparse
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import json
+import ipaddress
 import math
 import os
 from pathlib import Path
@@ -302,10 +303,10 @@ def attach_16_sources(trial_dir: Path, idx_to_container, graph, access, admissio
         )
         host_nsenter("/bin/sh", "-ec", shell)
         docker_exec(
-            sat_c, "vtysh", "-d", "ospf6d",
+            sat_c, "vtysh", "-d", "isisd",
             "-c", "configure terminal",
-            "-c", "router ospf6",
-            "-c", "redistribute connected route-map OPENSN_CONNECTED",
+            "-c", "router isis OPENSN",
+            "-c", "redistribute ipv6 connected level-2 route-map OPENSN_CONNECTED",
             "-c", "end",
         )
         source_bindings[name] = {
@@ -313,7 +314,7 @@ def attach_16_sources(trial_dir: Path, idx_to_container, graph, access, admissio
             "gateway": gw_ip, "subnet": subnet, "iface": r_if,
         }
 
-    # Bind DST01..DST09 on GroundStation_0 / GroundStation_1 and advertise via their access satellites into OSPF
+    # Bind DST01..DST09 on GroundStation_0 / GroundStation_1 and advertise via their access satellites into IS-IS
     g0, g1 = idx_to_container[1200], idx_to_container[1201]
     g_sat = {g: next(iter(graph.neighbors(g))) for g in (g0, g1)}
     dst_bindings = {}
@@ -328,34 +329,35 @@ def attach_16_sources(trial_dir: Path, idx_to_container, graph, access, admissio
         dst_bindings[name] = {"container": gnode, "router": gnode, "address": ip}
     for sat_gw in set(g_sat.values()):
         docker_exec(
-            sat_gw, "vtysh", "-d", "ospf6d",
+            sat_gw, "vtysh", "-d", "isisd",
             "-c", "configure terminal",
             "-c", "ipv6 prefix-list OPENSN_GROUND seq 10 permit fd31::/16 le 128",
             "-c", "route-map OPENSN_GROUND permit 10",
             "-c", "match ipv6 address prefix-list OPENSN_GROUND",
             "-c", "exit",
-            "-c", "router ospf6",
-            "-c", "redistribute kernel route-map OPENSN_GROUND",
+            "-c", "router isis OPENSN",
+            "-c", "redistribute ipv6 kernel level-2 route-map OPENSN_GROUND",
             "-c", "end",
         )
 
-    log(f"16 source containers attached & OSPF advertised; waiting for OSPF propagation...")
-    expected_prefixes = {v["subnet"] for v in source_bindings.values()} | {f"{v['address']}" for v in dst_bindings.values()}
+    log(f"16 source containers attached & IS-IS advertised; waiting for IS-IS propagation...")
+    expected_prefixes = {ipaddress.IPv6Network(v["subnet"]) for v in source_bindings.values()} | {ipaddress.IPv6Network(v["address"] + "/128") for v in dst_bindings.values()}
     deadline = time.monotonic() + 90
     check_nodes = [g_sat[g0], g_sat[g1], source_bindings["SRC15"]["router"]]
     while True:
         all_ok = True
         for node in check_nodes:
-            routes = docker_exec(node, "ip", "-6", "route", "show").stdout
-            if any(p not in routes for p in expected_prefixes):
+            routes = json.loads(docker_exec(node, "ip", "-j", "-6", "route", "show").stdout)
+            prefixes = {ipaddress.IPv6Network(row["dst"], strict=False) for row in routes if row.get("dst") not in (None, "default") and row.get("type", "unicast") == "unicast" and "linkdown" not in row.get("flags", [])}
+            if not expected_prefixes.issubset(prefixes):
                 all_ok = False
                 break
         if all_ok:
             break
         if time.monotonic() > deadline:
-            raise RuntimeError("Timed out waiting for OSPF propagation of 16 source / DST prefixes")
+            raise RuntimeError("Timed out waiting for IS-IS propagation of 16 source / DST prefixes")
         time.sleep(3)
-    log("OSPF propagation of all 16 source subnets and DST01-DST09 verified")
+    log("IS-IS propagation of all 16 source subnets and DST01-DST09 verified")
     return source_bindings, dst_bindings, created_containers
 
 
@@ -838,7 +840,7 @@ def write_combined_load_summary(load_mbps, admission):
     nominal_load = int(round(float(load_mbps)))
     lines = [
         "",
-        f"========== 实验结果汇总 (1200星 IPv6+OSPF + 16业务源 IPv6-over-SRv6 TE, {nominal_load} Mbps) ==========",
+        f"========== 实验结果汇总 (1200星 IPv6+IS-IS + 16业务源 IPv6-over-SRv6 TE, {nominal_load} Mbps) ==========",
         f"总状态: {status}",
         f"累计实验次数: {len(runs)}",
         f"累计已完成周期: {len(cycle_rows)}",
@@ -936,7 +938,7 @@ def main():
     (out_dir / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2))
     lines = [
         "",
-        "========== 实验结果 (1200星 IPv6+OSPF + 16业务源 IPv6-over-SRv6 TE) ==========",
+        "========== 实验结果 (1200星 IPv6+IS-IS + 16业务源 IPv6-over-SRv6 TE) ==========",
         f"状态: {result['status']}",
         f"已完成周期: {result['completed_cycles']}",
         f"平均提升: {mean_imp:.4f}%",

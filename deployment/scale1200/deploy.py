@@ -95,7 +95,7 @@ def run():
  (ROOT/'expected-prefixes.json').write_text(json.dumps([str(ipaddress.IPv6Network(link['address_infos'][0]['IPV6'],strict=False)) for link in topology['links']]))
  emu=json.loads((OPEN/'example/test_topologies/emu_config.json').read_text())
  for role,slug in [('Satellite','satellite-router'),('GroundStation','ground-station')]:
-  emu[role]['image']='realssd/'+slug+':ipv6-20261207';emu[role]['resource_limit']={'nano_cpu':'500M','memory_byte':'256M'}
+  emu[role]['image']='realssd/'+slug+(':isis-ipv6-staged-20261207' if role=='Satellite' else ':isis-ipv6-20261207');emu[role]['resource_limit']={'nano_cpu':'500M','memory_byte':'256M'}
  (ROOT/'emulation-config.json').write_text(json.dumps(emu,indent=2))
  lab.api('emulation/update',emu);lab.api('emulation/topology',topology)
  cli=EmulatorOperator('127.0.0.1',8080,async_pool_size=2)
@@ -150,8 +150,8 @@ def run():
  if DEMO:
   demo_runtime.hold(ROOT,guard,'1200卫星及2地面站均运行；演示部署完成，尚未验收全网路由或吞吐量','all_nodes_running')
 
- state('waiting_for_all_passive_ospf_configurations')
- directory=ROOT/'runtime/share/ospf-ready';deadline=time.time()+600
+ state('waiting_for_all_passive_isis_configurations')
+ directory=ROOT/'runtime/share/isis-ready';deadline=time.time()+600
  while True:
   guard();ready=[]
   for iid,i in models.items():
@@ -162,9 +162,9 @@ def run():
     expected=sorted(v['IPV6'] for name,v in configs[iid]['link_infos'].items() if configs[iid]['end_infos'][name]['type']=='Satellite')
     if ack['passive'] and sorted(ack['networks'])==expected:ready.append(iid)
    except (FileNotFoundError,json.JSONDecodeError):pass
-  state('waiting_for_all_passive_ospf_configurations',ready=len(ready),expected=1200)
+  state('waiting_for_all_passive_isis_configurations',ready=len(ready),expected=1200)
   if len(ready)==1200:break
-  if time.time()>deadline:raise RuntimeError('Some nodes did not acknowledge complete passive OSPF configuration')
+  if time.time()>deadline:raise RuntimeError('Some nodes did not acknowledge complete passive IS-IS configuration')
   time.sleep(5)
  # Configuration control has its own container and CPU/memory budget.
  nodes=json.loads(cmd(['docker','inspect',*[r['Names'] for r in containers()]],timeout=120))
@@ -175,11 +175,11 @@ def run():
   interfaces=sorted(name for name in c['link_infos'] if c['end_infos'][name]['type']=='Satellite')
   targets.append(dict(id=row['Id'],pid=row['State']['Pid'],container=row['Name'].lstrip('/'),instance_id=iid,interfaces=interfaces,networks=sorted(c['link_infos'][name]['IPV6'] for name in interfaces)))
  (ROOT/'control-targets.json').write_text(json.dumps(sorted(targets,key=lambda r:r['instance_id']),indent=2))
- state('preparing_then_activating_ospf',satellites=1200)
+ state('preparing_then_activating_isis',satellites=1200)
  with (ROOT/'control.log').open('w') as out:
-  process=subprocess.Popen(['docker','exec','bxr1200-control-20261121d','python3','-u',str(ROOT/'control_ospf.py')],stdout=out,stderr=subprocess.STDOUT)
+  process=subprocess.Popen(['docker','exec','bxr1200-control-20261121d','python3','-u',str(ROOT/'control_isis.py')],stdout=out,stderr=subprocess.STDOUT)
   while process.poll() is None:guard();time.sleep(5)
- if process.returncode:raise RuntimeError('OSPF control failed; inspect control.log')
+ if process.returncode:raise RuntimeError('IS-IS control failed; inspect control.log')
  assert (ROOT/'all-activated').exists()
  (ROOT/'protocol-resumed').touch()
  redis=lab.redis_client()

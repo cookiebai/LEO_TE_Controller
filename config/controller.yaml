@@ -24,7 +24,7 @@ lyapunov_engine:
   polling_interval_ms: 5000          # 连续模式求解周期；主循环会严格休眠
   v_parameter: 100.0                 # V 值：平衡延迟与拥塞
   max_k_paths: 24                    # 为全局单路径模型提供足够的绕行候选
-  capacity_rho: 0.90                 # 为 OSPF/控制流保留 10% 链路容量
+  capacity_rho: 0.90                 # 为 IS-IS/控制流保留 10% 链路容量
   min_policy_dwell_seconds: 20       # 防止队列瞬时抖动造成路径来回切换
   max_policy_queue_len: 128
   policy_state_key: "te:policy:last_signature"

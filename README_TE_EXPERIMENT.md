@@ -1,5 +1,7 @@
 # LEO TE + OpenSN SRv6 实验说明
 
+> 历史版本说明：本文保留原实验记录及当时操作。当前课题内部采用 IPv6 + IS-IS Level-2，请使用 [最新流程](README_WORKFLOW.md) 和 [IPv6/IS-IS说明](README_IPV6_INTERNAL.md)，不要复制旧协议命令。
+
 ## 一键运行（推荐）
 
 当 66 个 Satellite、2 个 GroundStation、Redis 和 etcd 已启动并且

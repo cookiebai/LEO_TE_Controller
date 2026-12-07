@@ -1,6 +1,6 @@
 # 1200节点手动演示与完整复现（40×30）
 
-> **2026-12-07 IPv6 业务面更新：** 当前分支已移除 IPv4 业务模式，基础路由改为 OSPFv3，业务封装为 IPv6-over-SRv6。首次运行先按 [IPv6 迁移说明](README_IPV6_INTERNAL.md) 构建新镜像，并检查新增的 IPv6 邻居表限额。以下普通操作流程继续适用，历次历史验收记录不代表本版本的 1200 节点验收结果。
+> **2026-12-08 IPv6 + IS-IS 业务面更新：** 当前分支已移除 IPv4 业务模式，基础路由改为 IS-IS Level-2，业务封装为 IPv6-over-SRv6。首次运行先按 [IPv6 迁移说明](README_IPV6_INTERNAL.md) 构建新镜像，并检查新增的 IPv6 邻居表限额。以下普通操作流程继续适用，历次历史验收记录不代表本版本的 1200 节点验收结果。
 
 更新：2026-11-26。**现场需要“能启动多少就启动多少、网页可见、卡住保留现场”时，执行下面的 `demo`，不要先照旧的preflight/prepare流程。** 旧入口依据历史内存峰值拒绝启动，不能满足这个演示目的。
 
@@ -221,9 +221,9 @@ sudo sysctl -w fs.inotify.max_user_instances=8192
 
 1. 创建本轮资源分组和独立保护监测；实验只使用已核对的E核，P核留给宿主机，实验总CPU上限16核。
 2. 建立私有业务交换网络，限速建立2372条业务链路，分批启动1200颗卫星和2个地面站。
-3. 等待1200份完整被动配置；配置点对点OSPF及计算合并定时，暂时限制OSPF路由写入内核。
+3. 等待1200份完整配置回执（IS-IS 链路尚未激活）；设置所有节点 IPv6 IS-IS FIB 临时门禁。
 4. 激活全部卫星，逐节点核对配置并重试暂态失败；协议进程保持运行。
-5. 检查全部1200颗卫星的预期Full邻接。
+5. 检查全部1200颗卫星的预期 Level-2 Up 邻接。
 6. 分批解除临时转发表过滤，核对每颗卫星全部2372个业务前缀；再做全节点进程、邻接与FIB检查。
 
 只有看到以下信息才算完成本步骤：
@@ -241,7 +241,7 @@ sudo sysctl -w fs.inotify.max_user_instances=8192
 ./lab1200.sh logs
 ```
 
-`status` 只读取本入口保存的当前轮次，不将历史 `results/latest` 当成本次结果。输出同时列出部署、OSPF控制、临时过滤、邻接/FIB、测量和清理状态；有失败时列出来源文件与原始错误。`logs` 打印各阶段末尾日志，无需手工找目录。
+`status` 只读取本入口保存的当前轮次，不将历史 `results/latest` 当成本次结果。输出同时列出部署、IS-IS控制、临时过滤、邻接/FIB、测量和清理状态；有失败时列出来源文件与原始错误。`logs` 打印各阶段末尾日志，无需手工找目录。
 
 ## 第3步：运行三周期吞吐量对比
 
@@ -324,7 +324,7 @@ sudo sysctl -w fs.inotify.max_user_instances=8192
 | S0资源检查 | 尚未开始1200负载 | 解决明确的内存、磁盘、CPU布局或依赖问题后重新preflight |
 | S1保护启动失败 / `E_GUARD` | 保护条件未就绪，没有开始节点部署 | 查看status；核对会话、权限及本轮启动回滚记录 |
 | S2创建/启动失败 | 本轮节点或链路未全部准备好 | 看deployment错误和deploy日志；不要直接补启动另一套 |
-| OSPF控制/邻接失败 | 配置回执或真实邻接不完整 | 查看control/admission日志；不是单凭超时就判CPU硬件不足 |
+| IS-IS控制/邻接失败 | 配置回执或真实邻接不完整 | 查看control/admission日志；不是单凭超时就判CPU硬件不足 |
 | FIB安装失败 | 预期业务前缀缺失或临时过滤未全部解除 | 查看fib-gate/admission日志；不继续测量 |
 | 连接保护触发 | SSH/隧道、预留CPU、内存、磁盘或OOM条件超界 | 停止新增工作并保护性释放；查看原始触发原因，不关闭保护强行继续 |
 | 测量失败 / `E_MEASUREMENT_QUALITY` | 发流、策略、接收或有效性检查未通过 | 保存本轮结果；不调到“恰好15%”后只保留好结果 |
@@ -402,8 +402,8 @@ demo沿用原8080概览页面，只补实际运行计数。它使用从当前Ope
 | 文件/函数 | 关键内容 |
 |---|---|
 | `deployment/scale1200/deploy.py` 的 `run` | 创建私有交换空间；每批20节点、批间5秒；链路限速；每节点0.5CPU上限、init回收子进程；等待1200完整被动配置 |
-| `deployment/scale1200/control_ospf.py` 的 `batch_for/configure/run` | OSPF点对点、SPF合并定时、完整批次、直接访问ospfd的VTY接口、读回核对与重试；仍是area0.0.0.0，未做OSPF分域 |
-| `deployment/scale1200/fib_admission.py` 的 `commands/apply/run` | 临时限制OSPF路由写入内核；扩大Zebra队列至4096；分批解除过滤并逐节点检查2372个业务前缀 |
+| `deployment/scale1200/control_isis.py` 的 `batch_for/configure/run` | IS-IS Level-2 单域、点对点、2秒 SPF 最小周期、直接访问 isisd 的 VTY 接口、读回核对与重试 |
+| `deployment/scale1200/fib_admission.py` 的 `commands/apply/run` | 临时限制 IPv6 IS-IS 路由写入内核；扩大Zebra队列至4096；分批解除过滤并逐节点检查2372个业务前缀 |
 | `deployment/scale1200/finish_admission.py` 的 `adjacency/run` | 全1200邻接验收后才解除FIB过滤 |
 | `deployment/scale1200/validate_and_measure.py` | 全节点进程、邻接、FIB检查；通过后等待手动benchmark请求；测量24流/72Mbps/3周期/60秒 |
 | `deployment/scale1200/guard.py` | SSH/隧道、预留CPU、内存、磁盘、OOM监测；仅冻结本轮资源 |
@@ -413,12 +413,12 @@ demo沿用原8080概览页面，只补实际运行计数。它使用从当前Ope
 下列命令由脚本在本轮节点内部执行，列在这里用于查源码，不需要手工在宿主机逐条输入：
 
 ```text
-vtysh -d ospfd -f 配置批次文件
-ip ospf network point-to-point
-timers throttle spf 1000 2000 10000
+vtysh -d isisd -f 配置批次文件
+isis network point-to-point
+spf-interval level-2 2
 zebra dplane limit 4096
-ip protocol ospf route-map OPENSN_STARTUP_HOLD
-no ip protocol ospf route-map OPENSN_STARTUP_HOLD
+ipv6 protocol isis route-map OPENSN_STARTUP_HOLD
+no ipv6 protocol isis route-map OPENSN_STARTUP_HOLD
 ```
 
 其中FIB过滤是临时启动措施，正式测量之前必须在全部节点解除。内核路由安装等待与大量线程轮询开销的原始诊断在历史轮次的 `hot-zebra-stacks-*.json`、`zebra-perf-report.txt`。
@@ -431,8 +431,8 @@ no ip protocol ospf route-map OPENSN_STARTUP_HOLD
 |---|---|
 | `container-base/satellite-router/daemon/pkg/ifconfig/interface_watcher.go` | 接口事件订阅、低频错峰校验、错误退避，减少高频全量扫描 |
 | 同目录的 `interface_config.go` | 幂等配置接口地址，传播真实错误 |
-| `container-base/satellite-router/daemon/pkg/frr/operation_wrap.go` | 完整节点OSPF批次、相同配置跳过、移除旧network语句、被动准备回执 |
-| 同目录的 `start_frr.go` 的 `WriteOspfConfig` | 带超时调用 `vtysh -d ospfd -f` |
+| `container-base/satellite-router/daemon/pkg/frr/operation_wrap.go` | 完整节点IS-IS批次、相同配置跳过、移除旧接口配置、未激活准备回执 |
+| 同目录的 `start_frr.go` 的 `WriteISISConfig` | 带超时调用 `vtysh -d isisd -f` |
 | `container-base/satellite-router/daemon/data/topo_info_data.go` | 拓扑快照与并发访问保护 |
 | `container-base/satellite-router/daemon/pkg/configure/configure_watcher.go` | 降低配置文件轮询频率 |
 | `container-base/ground-station/daemon/` 对应文件 | 地面站接口、配置监测和拓扑快照同步优化 |

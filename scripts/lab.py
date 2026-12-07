@@ -105,7 +105,7 @@ def tune_scale_network(satellites):
     if satellites <= 120:
         return
     # Management remains unchanged. The business plane uses IPv6 NDP,
-    # including link-local OSPFv3 and SRv6 transit neighbors.
+    # including link-local IS-IS and SRv6 transit neighbors.
     threshold = max(8192, satellites * 8)
     settings = {
         'net.ipv4.neigh.default.gc_thresh1': threshold // 4,
@@ -226,7 +226,7 @@ def prepare(scale, satellites, rebuild=False):
                 return len(json.loads(client.get('te:demands') or '[]')) == 24
             wait_for('24 demands', ready, max(180, satellites))
             settle = max(60, min(300, satellites // 2))
-            print(f'等待 OSPF 收敛 {settle} 秒；NodeDaemon 保持运行。', flush=True)
+            print(f'等待 IS-IS 收敛 {settle} 秒；NodeDaemon 保持运行。', flush=True)
             time.sleep(settle)
         finally:
             process.terminate()
@@ -238,10 +238,10 @@ def prepare(scale, satellites, rebuild=False):
     command([PYTHON, ROOT / 'python_bgp_gateway/topo_sniffer.py', '--once'], timeout=180)
     sys.path.insert(0, str(ROOT))
     import run_te_experiment as experiment
-    experiment.reconfigure_all_ospf()
-    print('等待全量 OSPF 配置传播 60 秒。', flush=True)
+    experiment.reconfigure_all_isis()
+    print('等待全量 IS-IS 配置传播 60 秒。', flush=True)
     time.sleep(60)
-    experiment.ensure_ospf_health(
+    experiment.ensure_isis_health(
         min_routes=max(100, satellites * 4),
         timeout_seconds=max(120, satellites // 2),
     )

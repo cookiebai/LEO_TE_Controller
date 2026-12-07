@@ -157,7 +157,7 @@ class ResourceTests(unittest.TestCase):
 
 
 class RuntimeRecoveryTests(unittest.TestCase):
-    def test_ospf_health_repairs_only_dead_node(self):
+    def test_isis_health_repairs_only_dead_node(self):
         health = [
             {"container": "sat-a", "live": 0, "routes": 0},
             {"container": "sat-b", "live": 1, "routes": 200},
@@ -166,10 +166,10 @@ class RuntimeRecoveryTests(unittest.TestCase):
         ]
         with patch.object(experiment, "satellite_containers",
                           return_value=["sat-a", "sat-b"]), \
-                patch.object(experiment, "container_ospf_health",
+                patch.object(experiment, "container_isis_health",
                              side_effect=health), \
-                patch.object(experiment, "repair_container_ospf") as repair:
-            result = experiment.ensure_ospf_health(timeout_seconds=1)
+                patch.object(experiment, "repair_container_isis") as repair:
+            result = experiment.ensure_isis_health(timeout_seconds=1)
         repair.assert_called_once_with("sat-a")
         self.assertEqual(len(result), 2)
 

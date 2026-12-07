@@ -1,12 +1,12 @@
 """Temporary, verified FIB admission gate for the owned 1200-node startup."""
 import concurrent.futures,json,os,stat,subprocess,sys,time
 from pathlib import Path
-import control_ospf as c
+import control_isis as c
 ROOT=c.ROOT;MAP='OPENSN_STARTUP_HOLD'
 
 def commands(row,holding):
- if holding:return ['zebra dplane limit 4096','zebra route-map delay-timer 0','route-map '+MAP+' deny 10','exit','ipv6 protocol ospf6 route-map '+MAP]
- return ['no ipv6 protocol ospf6 route-map '+MAP,'no route-map '+MAP,'no zebra route-map delay-timer']
+ if holding:return ['zebra dplane limit 4096','zebra route-map delay-timer 0','route-map '+MAP+' deny 10','exit','ipv6 protocol isis route-map '+MAP]
+ return ['no ipv6 protocol isis route-map '+MAP,'no route-map '+MAP,'no zebra route-map delay-timer']
 
 def apply(row,holding):
  c.gate();start=time.time();result=dict(time=start,instance_id=row['instance_id'],holding=holding)
@@ -17,7 +17,7 @@ def apply(row,holding):
   p=subprocess.run(prefix+['-f',str(path)],capture_output=True,text=True,timeout=20)
   if p.returncode:raise RuntimeError('Zebra gate configure: '+p.stdout+p.stderr)
   q=subprocess.run(prefix+['-c','show running-config'],capture_output=True,text=True,timeout=15)
-  if q.returncode or (('ipv6 protocol ospf6 route-map '+MAP) in q.stdout)!=holding or ('zebra dplane limit 4096' not in q.stdout):raise RuntimeError('Zebra gate readback mismatch: '+q.stdout[-1500:])
+  if q.returncode or (('ipv6 protocol isis route-map '+MAP) in q.stdout)!=holding or ('zebra dplane limit 4096' not in q.stdout):raise RuntimeError('Zebra gate readback mismatch: '+q.stdout[-1500:])
   result['readback']=q.stdout
   # Queue sizing is retained, while the transient deny-map is never persisted.
   config=Path('/proc')/str(row['pid'])/'root/etc/frr/frr.conf';original=config.read_text();properties=config.stat()
