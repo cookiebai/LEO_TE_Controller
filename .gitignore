@@ -20,6 +20,7 @@ deployment/results/
 # Generated build contexts, images, and local runtime state
 /build/
 /results/console_manual_*.log
+/results/lab1200-*.log
 /deployment/merged/context/node-payload.tar
 /deployment/merged/context/merge-manifest.json
 /deployment/merged/*-rootfs.tar

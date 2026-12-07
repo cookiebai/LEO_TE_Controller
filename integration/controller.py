@@ -369,6 +369,7 @@ def main():
             config_path = Path(runtime) / 'controller.yaml'
             config_path.write_text(yaml.safe_dump(config))
             solver = LyapunovSolver(config_path)
+            solver.sid_compression = False  # native executor receives full per-hop via list
             while not STOP:
                 try:
                     cycle(args, solver, output)

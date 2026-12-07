@@ -413,6 +413,7 @@ set +e
 "$PYTHON_BIN" -u "$SCRIPT_DIR/run_te_experiment.py" \
     --cycles "$CYCLES" \
     --protocol udp-native \
+    --protocol tcp-native \
     --demand-total-kbps "$DEMAND_TOTAL_KBPS" \
     --measure-seconds "$MEASURE_SECONDS" \
     --warmup-samples 2 \

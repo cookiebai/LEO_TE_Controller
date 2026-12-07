@@ -1,0 +1,19 @@
+FROM leo-te-controller:merged-frr-20261030
+COPY app/ /opt/leo-flex/app/
+COPY bin/ /opt/leo-flex/app/bin/
+COPY docs/ /opt/leo-flex/docs/
+COPY flex-entrypoint /usr/local/bin/flex-entrypoint
+COPY flex /usr/local/bin/flex
+COPY task1/ /opt/task1/
+COPY latest/configure_node66.sh /configure_node66.sh
+COPY latest/configure_node66.py /configure_node66.py
+RUN chmod 755 /usr/local/bin/flex /usr/local/bin/flex-entrypoint /opt/leo-flex/app/bin/* && \
+    python3 -c 'import scipy, numpy, redis, yaml, networkx' && \
+    bash -n /configure_node66.sh && mkdir -p /output && \
+    test -f /app/integration/field.py && test -f /auto66-lite.sh
+WORKDIR /opt/leo-flex/app
+ENV FLEX_OUTPUT=/output FLEX_HAS_FRR=1 FLEX_TOOL_IMAGE=leo-te-flex-full:20261118 PYTHONPATH=/app OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+LABEL org.leo-te.release="20261118" org.leo-te.role="full" org.leo-te.command="flex" \
+      org.leo-te.base="sha256:a52974a5d032f181a845ea68aabf33e2bb060ff03ddc17584afef00cd04d6cb9"
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/flex-entrypoint"]
+CMD ["serve"]

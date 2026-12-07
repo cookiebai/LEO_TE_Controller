@@ -54,17 +54,28 @@ def current():
  if p.parent!=BASE.resolve() or not p.name.startswith('manual1200_'):raise Failure('E_OWNERSHIP：轮次目录归属不符')
  return p
 
-def preflight(probe=False,demo=False,scale='40x30'):
+def preflight(probe=False,demo=False,scale='40x30',unlock_pcores=False,allow_current_ram=False,isl_mbps=None,ground_mbps=None,workload='24',load_mbps=None):
  result=check(SOURCE/'connection-guard.jsonl');errors=[];warnings=[]
  parameters=scale_parameters(scale);result.update(parameters);slug=scale.replace('x','_')
- if not (probe or demo) and result['status']!='eligible_for_protected_test':
-  errors.append('E_REFERENCE：缺少有效的历史内存记录' if result['historical_trial_cgroup_peak_gib'] is None else 'E_MEMORY：可用内存低于历史峰值加8GiB余量；清理旧拓扑不等于满足总内存要求')
- try:result['cpu_layout']=select_cpu_layout(result['cpu_model'] or '',os.sched_getaffinity(0))
+ if unlock_pcores:result['unlock_pcores']=True
+ if allow_current_ram:result['relax_net_guard']=True
+ if isl_mbps is not None:result['isl_bandwidth_bps']=int(isl_mbps*1000000//8)
+ if ground_mbps is not None:result['ground_bandwidth_bps']=int(ground_mbps*1000000//8)
+ result['workload']=workload
+ if load_mbps is not None:result['load_mbps']=float(load_mbps)
+ if not (probe or demo):
+  if allow_current_ram:
+   if result['available_memory_gib']<24:errors.append('E_MEMORY：当前可用内存低于24GiB最低启动余量')
+   elif result['status']!='eligible_for_protected_test':warnings.append('已启用--allow-current-ram跳过50.15GiB历史峰值准入，保留运行时6G/4G/2G内存保护。')
+  elif result['status']!='eligible_for_protected_test':
+   errors.append('E_REFERENCE：缺少有效的历史内存记录' if result['historical_trial_cgroup_peak_gib'] is None else 'E_MEMORY：可用内存低于历史峰值加8GiB余量；清理旧拓扑不等于满足总内存要求')
+ try:result['cpu_layout']=select_cpu_layout(result['cpu_model'] or '',os.sched_getaffinity(0),unlock_pcores=unlock_pcores)
  except ValueError as exc:errors.append('E_CPU_LAYOUT：'+str(exc))
  try:
   running=[json.loads(x) for x in cmd(['docker','ps','--format','json']).splitlines()]
   result['running_containers']=[r['Names'] for r in running]
-  if running:errors.append('E_OLD_DEPLOYMENT：仍有运行容器，先核对归属；本入口不会自动拆除旧网络')
+  blocking=[r for r in running if not (allow_current_ram and r['Names']=='opensn-iperf-source-zky')]
+  if blocking:errors.append('E_OLD_DEPLOYMENT：仍有运行容器，先核对归属；本入口不会自动拆除旧网络')
   for name in IMAGES:cmd(['docker','image','inspect',name,'--format','{{.Id}}'])
  except Exception as exc:errors.append('E_DOCKER_IMAGE：'+str(exc))
  topology_path=LAB/f'OpenSN-Library/example/test_topologies/topology_config_{slug}.json'
@@ -85,10 +96,11 @@ def preflight(probe=False,demo=False,scale='40x30'):
  result['disk_free_gib']=os.statvfs(LAB).f_bavail*os.statvfs(LAB).f_frsize/2**30
  result['startup_minimum_disk_gib']=14;result['runtime_stop_disk_gib']=12
  if result['disk_free_gib']<(4 if demo else 14):errors.append('E_DISK：演示至少需要4GiB启动余量' if demo else 'E_DISK：启动至少需14GiB磁盘余量（保护停止线12GiB，另留2GiB启动空间）')
- try:
-  sessions=cmd(['ss','-Htn','state','established','( sport = :22 )'])
-  if '100.75.217.62:' not in sessions:errors.append('E_SSH_PEER：现有保护预设的Tailscale SSH对端未连接，需更新保护探测对象')
- except Exception as exc:errors.append('E_SSH：'+str(exc))
+ if not allow_current_ram:
+  try:
+   sessions=cmd(['ss','-Htn','state','established','( sport = :22 )'])
+   if '100.75.217.62:' not in sessions:errors.append('E_SSH_PEER：现有保护预设的Tailscale SSH对端未连接，需更新保护探测对象')
+  except Exception as exc:errors.append('E_SSH：'+str(exc))
  if probe and result['available_memory_gib']<14:errors.append('E_PROBE_HEADROOM：受限尝试至少需要14GiB可用内存，以保留宿主机余量')
  if probe:
   result.update(mode='bounded_probe',historical_peak_admission_waived=True,host_reserve_gib=10,probe_memory_max_gib=min(16,int(result['available_memory_gib']-10)),probe_cpu_quota=8,throughput_allowed=False)
@@ -143,7 +155,7 @@ def snapshot(p,token,resources):
  layout=resources.get('cpu_layout') or select_cpu_layout('i9-13900K',range(32))
  resources=dict(resources,cpu_layout=layout,**scale_parameters(resources.get('scale','40x30')))
  for source in BACKEND.glob('*.py'):
-  text=source.read_text().replace('20261121_controlfix',p.name).replace('20261121d',token).replace('/home/lenovo/bxr_lab',str(LAB))
+  text=source.read_text().replace('20261121_controlfix',p.name).replace('20261121d',token).replace('/home/lenovo/bxr_lab',str(LAB)).replace('--uid=lenovo',f'--uid={os.getuid()}').replace('--gid=lenovo',f'--gid={os.getgid()}')
   text=render_cpu_layout(text,layout)
   compile(text,str(source),'exec');(p/source.name).write_text(text)
  probe=resources.get('mode')=='bounded_probe';demo=resources.get('mode')=='progressive_demo'
@@ -152,7 +164,7 @@ def snapshot(p,token,resources):
  (p/'selected-binary.json').write_text(json.dumps(dict(mode=resources.get('mode','formal'),source=str(binary),sha256=hashlib.sha256(binary.read_bytes()).hexdigest())))
  limit=resources['demo_memory_max_gib'] if demo else resources['probe_memory_max_gib'] if probe else min(80,int(resources['total_memory_gib'])-8)
  high=max(1,limit-2) if (probe or demo) else max(1,limit-8)
- quota=800 if (probe or demo) else 1600
+ quota=800 if (probe or demo) else (2400 if resources.get('unlock_pcores') else 1600)
  if not (probe or demo):
   resources=dict(resources,runtime_warn_memory_gib=FORMAL_MEMORY_WARN_GIB,runtime_stop_memory_gib=FORMAL_MEMORY_STOP_GIB,runtime_critical_memory_gib=FORMAL_MEMORY_CRITICAL_GIB)
   guard=p/'guard.py';text=guard.read_text()
@@ -221,6 +233,10 @@ def wait(p,action):
    show(p);raise Failure('E_STAGE：上方已列出失败阶段和原始原因；使用 logs 查看对应日志。保护/清理程序会继续运行。')
   if action=='prepare' and row['ready']:
    print('[S4_READY] 1200节点路由验收通过；下一步执行 benchmark。',flush=True);return
+  if action=='benchmark' and (row['states'].get('validation') or {}).get('stage')=='benchmark_failed_retained':
+   show(p);raise Failure('E_BENCHMARK_RETAINED：benchmark失败，已保留1200节点现场，排查修复后可直接重跑 ./lab1200.sh benchmark 或 ./lab1200.sh clean')
+  if action=='benchmark' and (row['states'].get('validation') or {}).get('stage')=='benchmark_completed_retained':
+   show(p);print('[S7_COMPLETE_RETAINED] 测量已完成并回退到1200节点收敛完成态（容器保留，未自动关闭；如需清理请执行 ./lab1200.sh clean）。',flush=True);return
   if row['cleanup']:
    show(p)
    if row['cleanup']['cleanup_returncode']!=0:raise Failure('E_CLEANUP：资源释放未通过核验')
@@ -233,8 +249,8 @@ def wait(p,action):
    raise Failure('E_NOT_READY：本轮已结束，不能继续部署或测量')
   time.sleep(5)
 
-def prepare(probe=False,demo=False,scale='40x30'):
- resources=preflight(probe=probe,demo=demo,scale=scale)
+def prepare(probe=False,demo=False,scale='40x30',**kw):
+ resources=preflight(probe=probe,demo=demo,scale=scale,**kw)
  if not resources['passed']:raise Failure('S0未通过：没有清理旧拓扑、创建1200节点或修改内核参数。')
  BASE.mkdir(parents=True,exist_ok=True)
  with (BASE/'manual1200-launch.lock').open('a') as lock:
@@ -315,14 +331,15 @@ def retry_cleanup(p):
   row=show(p);return 0 if row['cleanup']['cleanup_returncode']==0 else 2
 
 def main():
- parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=['preflight','prepare','probe','demo','status','benchmark','logs','clean']);parser.add_argument('--retry',action='store_true',help='仅clean：保留旧记录后重试已失败的本轮清理');parser.add_argument('--scale',choices=SCALES,help='preflight/prepare/probe/demo的拓扑规模，默认40x30');args=parser.parse_args()
+ parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=['preflight','prepare','probe','demo','status','benchmark','logs','clean']);parser.add_argument('--retry',action='store_true',help='仅clean：保留旧记录后重试已失败的本轮清理');parser.add_argument('--scale',choices=SCALES,help='preflight/prepare/probe/demo的拓扑规模，默认40x30');parser.add_argument('--unlock-pcores',action='store_true',help='放开P-core大核(4-31)');parser.add_argument('--allow-current-ram',action='store_true',help='按当前可用内存准入并跳过旧Tailscale对端检查');parser.add_argument('--isl-mbps',type=float,help='星间链路带宽(Mbps)');parser.add_argument('--ground-mbps',type=float,help='星地馈电链路带宽(Mbps)');parser.add_argument('--workload',choices=['24','sixteen'],default='24',help='业务负载类型');parser.add_argument('--load-mbps',type=float,help='目标总发送负载(Mbps)');args=parser.parse_args()
  if args.scale and args.action not in ('preflight','prepare','probe','demo'):parser.error('本轮规模由启动时确定；status/benchmark/logs/clean无需--scale')
  scale=args.scale or '40x30'
  if args.retry and args.action!='clean':parser.error('--retry仅适用于clean')
- if args.action=='preflight':return 0 if preflight(scale=scale)['passed'] else 2
- if args.action=='prepare':prepare(scale=scale);return 0
- if args.action=='probe':prepare(probe=True,scale=scale);return 0
- if args.action=='demo':prepare(demo=True,scale=scale);return 0
+ kw=dict(unlock_pcores=args.unlock_pcores,allow_current_ram=args.allow_current_ram,isl_mbps=args.isl_mbps,ground_mbps=args.ground_mbps,workload=args.workload,load_mbps=args.load_mbps)
+ if args.action=='preflight':return 0 if preflight(scale=scale,**kw)['passed'] else 2
+ if args.action=='prepare':prepare(scale=scale,**kw);return 0
+ if args.action=='probe':prepare(probe=True,scale=scale,**kw);return 0
+ if args.action=='demo':prepare(demo=True,scale=scale,**kw);return 0
  p=current()
  if args.action=='status':return 2 if show(p)['errors'] else 0
  if args.action=='logs':
