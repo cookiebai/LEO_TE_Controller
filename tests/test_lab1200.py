@@ -6,6 +6,16 @@ from deployment.scale1200.measurement_profile import measurement_profile
 from types import SimpleNamespace
 
 class Protected1200Tests(unittest.TestCase):
+ def test_iperf_mixed_protocol_is_available_at_prepare(self):
+  with patch.object(lab1200,'prepare') as prepare,patch.object(sys,'argv',['lab1200.sh','prepare','--scale','60x20','--protocol','udp','--protocol','tcp']):
+   self.assertEqual(lab1200.main(),0)
+   prepare.assert_called_once_with(scale='60x20',protocols=['udp','tcp'])
+  result=measurement_profile({'protocols':['udp','tcp']},'60x20',lab1200.ROOT,lab1200.LAB,Path('/trial'))
+  self.assertEqual(result['protocols'],'udp tcp')
+ def test_preflight_rejects_mixing_iperf_and_native_before_deployment(self):
+  with patch.object(lab1200,'check',return_value={}),patch.object(lab1200,'cmd') as command:
+   with self.assertRaisesRegex(lab1200.Failure,'不能混用'):lab1200.preflight(protocols=['udp','tcp-native'])
+   command.assert_not_called()
  def test_legacy_measurement_profile_preserves_24_udp_72mbps_and_cpu_quota(self):
   for scale in ('40x30','60x20'):
    result=measurement_profile({},scale,lab1200.ROOT,lab1200.LAB,Path('/trial'))

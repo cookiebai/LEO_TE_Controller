@@ -65,6 +65,8 @@ def preflight(probe=False,demo=False,scale='40x30',unlock_pcores=False,allow_cur
  result['workload']=workload
  if protocols:
   if workload=='sixteen':raise Failure('E_PROTOCOL：16源业务使用独立UDP程序，不支持混合协议选项')
+  if set(protocols)-{'udp-native','tcp-native','udp','tcp'}:raise Failure('E_PROTOCOL：不支持的打流协议')
+  if any(v.endswith('-native') for v in protocols) and any(not v.endswith('-native') for v in protocols):raise Failure('E_PROTOCOL：不能混用原生打流和iperf3打流')
   result['protocols']=list(protocols)
  if load_mbps is not None:result['load_mbps']=float(load_mbps)
  if not (probe or demo):
@@ -336,7 +338,7 @@ def retry_cleanup(p):
   row=show(p);return 0 if row['cleanup']['cleanup_returncode']==0 else 2
 
 def main():
- parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=['preflight','prepare','probe','demo','status','benchmark','logs','clean']);parser.add_argument('--retry',action='store_true',help='仅clean：保留旧记录后重试已失败的本轮清理');parser.add_argument('--scale',choices=SCALES,help='preflight/prepare/probe/demo的拓扑规模，默认40x30');parser.add_argument('--unlock-pcores',action='store_true',help='显式扩展13900K实验CPU至8-31（默认不变）');parser.add_argument('--allow-current-ram',action='store_true',help='仅放宽历史内存准入，继续检查SSH和所有运行时保护');parser.add_argument('--isl-mbps',type=float,help='星间链路带宽(Mbps)');parser.add_argument('--ground-mbps',type=float,help='星地馈电链路带宽(Mbps)');parser.add_argument('--workload',choices=['24','sixteen'],default='24',help='业务负载类型');parser.add_argument('--load-mbps',type=float,help='目标总发送负载(Mbps)');parser.add_argument('--protocol',dest='protocols',action='append',choices=['udp-native','tcp-native'],help='24流模式可重复指定；默认udp-native');args=parser.parse_args()
+ parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=['preflight','prepare','probe','demo','status','benchmark','logs','clean']);parser.add_argument('--retry',action='store_true',help='仅clean：保留旧记录后重试已失败的本轮清理');parser.add_argument('--scale',choices=SCALES,help='preflight/prepare/probe/demo的拓扑规模，默认40x30');parser.add_argument('--unlock-pcores',action='store_true',help='显式扩展13900K实验CPU至8-31（默认不变）');parser.add_argument('--allow-current-ram',action='store_true',help='仅放宽历史内存准入，继续检查SSH和所有运行时保护');parser.add_argument('--isl-mbps',type=float,help='星间链路带宽(Mbps)');parser.add_argument('--ground-mbps',type=float,help='星地馈电链路带宽(Mbps)');parser.add_argument('--workload',choices=['24','sixteen'],default='24',help='业务负载类型');parser.add_argument('--load-mbps',type=float,help='目标总发送负载(Mbps)');parser.add_argument('--protocol',dest='protocols',action='append',choices=['udp-native','tcp-native','udp','tcp'],help='24流模式可重复指定；udp/tcp为iperf3；默认udp-native');args=parser.parse_args()
  if args.scale and args.action not in ('preflight','prepare','probe','demo'):parser.error('本轮规模由启动时确定；status/benchmark/logs/clean无需--scale')
  scale=args.scale or '40x30'
  if args.retry and args.action!='clean':parser.error('--retry仅适用于clean')
