@@ -20,6 +20,8 @@ if not __package__:
 
 from integration.lsdb_integrate import parse_lsdb, read_lsdb, write_json
 from integration.topo_sniffer_integrate import reconstruct_topology, compare_and_select
+from integration.telemetry_dky_integrate import read_lists, merge_rows
+from integration.queue_db_integrate import local_queue_url
 from python_te_solver.lyapunov_solver import LyapunovSolver
 
 def number(value, minimum=0, maximum=None):
@@ -84,9 +86,23 @@ def get_queues(topology, config, url=None, all_nodes=False):
     return result, warnings
 
 
-def get_telemetry(config, url=None):
+def get_telemetry(config, url=None, topology=None):
     if not url:
         return {}, ['Telemetry Redis address not configured']
+    if config.get('format') == 'dky_cs':
+        urls = [url] if isinstance(url, str) else url
+        sources, warnings = [], []
+        for index, address in enumerate(urls, 1):
+            source = f'dky-cs-{index}'
+            try:
+                rows, issues = read_lists(database(address), config, topology, source=source)
+                sources.append(rows)
+                warnings.extend(issues)
+                if not rows:
+                    warnings.append(f'{source}: no fresh link telemetry')
+            except (redis.RedisError, ValueError, TypeError, AttributeError) as exc:
+                warnings.append(f'{source}: telemetry read failed: {type(exc).__name__}')
+        return merge_rows(sources), warnings
     try:
         value = database(url).get(config['redis_key'])
         if value is None:
@@ -147,6 +163,9 @@ def fuse(topology, telemetry, queues, settings, now=None):
         fallbacks = {}
         def field(key, fallback, minimum=0, maximum=None):
             try:
+                stamps = record.get('metric_timestamps')
+                if isinstance(stamps, dict) and key in stamps and not fresh(stamps[key], now, settings['telemetry']['max_age_seconds']):
+                    raise ValueError('Stale metric')
                 return number(record.get(key), minimum, maximum)
             except (TypeError, ValueError):
                 fallbacks[key] = fallback
@@ -205,6 +224,9 @@ def fuse(topology, telemetry, queues, settings, now=None):
                    penalty_loss_rate=penalty_rate, penalty_sample_packets=penalty_packets,
                    loss_penalty_source=penalty_source,
                    solver_queue_bytes=queue+equivalent_loss_bytes, fallbacks=fallbacks)
+        for key in ('metric_sources', 'metric_timestamps'):
+            if isinstance(record.get(key), dict):
+                row[key] = {k:v for k,v in record[key].items() if k not in fallbacks}
         graph.add_edge(src, dst, capacity=capacity, delay=delay, queue=row['solver_queue_bytes'],
                        queue_bytes=queue, loss_rate=loss, igp_metric=edge['igp_metric'])
         audit.append(row)
@@ -251,17 +273,20 @@ def main():
     except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as exc:
         primary = None
         primary_warnings.append(f'FRR LSDB unavailable: {exc}')
-    if args.telemetry_file:
-        telemetry, warnings = read_optional_file(args.telemetry_file, dict, {}, 'Telemetry file')
-    else:
-        telemetry, warnings = get_telemetry(cfg['telemetry'], os.getenv('TE_METRICS_REDIS_URL') or cfg['telemetry']['redis_url'])
     if args.queues_file:
         queues, queue_warnings = read_optional_file(args.queues_file, dict, {}, 'Queue file')
     else:
         queues, queue_warnings = get_queues(primary or {'nodes':[]}, cfg['queue'],
-                                           os.getenv('TE_QUEUE_REDIS_URL') or cfg['queue']['redis_url'], all_nodes=True)
+                                           os.getenv('TE_QUEUE_REDIS_URL') or cfg['queue']['redis_url'] or local_queue_url(), all_nodes=True)
     independent = reconstruct_topology(queues, cfg['queue']['max_age_seconds'])
     topology, verification = compare_and_select(primary, independent)
+    if args.telemetry_file:
+        telemetry, warnings = read_optional_file(args.telemetry_file, dict, {}, 'Telemetry file')
+    else:
+        addresses = os.getenv('TE_METRICS_REDIS_URLS')
+        urls = ([v.strip() for v in addresses.split(',') if v.strip()] if addresses else
+                os.getenv('TE_METRICS_REDIS_URL') or cfg['telemetry'].get('redis_urls') or cfg['telemetry'].get('redis_url'))
+        telemetry, warnings = get_telemetry(cfg['telemetry'], urls, topology)
     warnings += primary_warnings
     if not topology['nodes']:
         report = dict(status='WAITING_FOR_TOPOLOGY', generated_at=time.time(),

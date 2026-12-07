@@ -1,10 +1,19 @@
 # Intermediate integration image; preserve task-1 startup and routing environment.
+FROM leo-te-controller:integration-20261021 AS queue-redis-runtime
+RUN mkdir -p /queue-redis/bin /queue-redis/lib && \
+    cp -L /usr/bin/redis-server /queue-redis/bin/leo-queue-redis && \
+    cp -L /usr/bin/redis-cli /queue-redis/bin/redis-cli && \
+    for lib in libatomic.so.1 liblzf.so.1 liblua5.1-cjson.so.0 liblua5.1-bitop.so.0 liblua5.1.so.0 libjemalloc.so.2; do \
+        cp -L /usr/lib/x86_64-linux-gnu/$lib /queue-redis/lib/$lib || exit 1; \
+    done
 FROM frr-srv6-node:leo-python-20261202
 ENV PYTHONPATH=/LEO_TE_Controller PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY config/controller.yaml config/controller_integrate.yaml /LEO_TE_Controller/config/
-COPY integration/__init__.py integration/lsdb_integrate.py integration/queue_agent_integrate.py integration/topo_sniffer_integrate.py integration/lyapunov_solver_integrate.py integration/sr_policy_sender_integrate.py /LEO_TE_Controller/integration/
+COPY integration/__init__.py integration/lsdb_integrate.py integration/queue_agent_integrate.py integration/queue_db_integrate.py integration/topo_sniffer_integrate.py integration/telemetry_dky_integrate.py integration/lyapunov_solver_integrate.py integration/sr_policy_sender_integrate.py integration/workflow_integrate.py /LEO_TE_Controller/integration/
+COPY --from=queue-redis-runtime /queue-redis/ /LEO_TE_Controller/vendor/redis/
 COPY python_te_solver/lyapunov_solver.py python_te_solver/sid_compression.py /LEO_TE_Controller/python_te_solver/
-COPY requirements.txt README_CONTAINER_INTEGRATE.md run_integrate.sh /LEO_TE_Controller/
+COPY requirements.txt README_CONTAINER_INTEGRATE.md README_WORKFLOW_INTEGRATE.md run_integrate.sh /LEO_TE_Controller/
 COPY integration/README_QUEUE_INTEGRATE.md integration/README_SOLVER_INTEGRATE.md integration/README_POLICY_INTEGRATE.md /LEO_TE_Controller/integration/
-RUN chmod +x /LEO_TE_Controller/run_integrate.sh && mkdir -p /run/leo-te /path.cmd
-LABEL org.leo-te.release="20261203-root" org.leo-te.role="frr-python-integration-preview"
+RUN chmod +x /LEO_TE_Controller/run_integrate.sh && mkdir -p /run/leo-te /path.cmd && \
+    LD_LIBRARY_PATH=/LEO_TE_Controller/vendor/redis/lib /LEO_TE_Controller/vendor/redis/bin/leo-queue-redis --version
+LABEL org.leo-te.release="20261204-queue-db" org.leo-te.role="frr-python-integration-preview"

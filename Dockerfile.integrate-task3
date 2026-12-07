@@ -1,0 +1,38 @@
+# Single node filesystem: task 1/4 base + actual task-3 programs and dependencies.
+FROM dky-cs:latest AS dky-source
+RUN mkdir -p /dky-runtime/redis/bin /dky-runtime/redis/lib && \
+    for tool in redis-server redis-cli redis-benchmark redis-check-rdb redis-check-aof; do \
+        cp -L /usr/bin/$tool /dky-runtime/redis/bin/$tool || exit 1; \
+    done && \
+    for lib in libatomic.so.1 liblzf.so.1 liblua5.1-cjson.so.0 liblua5.1-bitop.so.0 liblua5.1.so.0 libjemalloc.so.2; do \
+        cp -L /usr/lib/x86_64-linux-gnu/$lib /dky-runtime/redis/lib/$lib || exit 1; \
+    done
+
+FROM frr-srv6-node:leo-integrate-queue-db-isolated-20261204
+COPY --from=dky-source /root/ /dky-cs/
+COPY --from=dky-source /start-frr.sh /dky-cs/original-start-frr.sh
+COPY --from=dky-source /dky-runtime/ /dky-cs/vendor/
+COPY --from=dky-source /etc/redis/redis.conf /dky-cs/vendor/redis/redis.conf
+COPY --from=dky-source /usr/lib/python3/dist-packages/redis/ /dky-cs/vendor/python/redis/
+COPY --from=dky-source /usr/lib/python3/dist-packages/redis-6.1.1.dist-info/ /dky-cs/vendor/python/redis-6.1.1.dist-info/
+COPY --from=dky-source /usr/lib/python3/dist-packages/async_timeout/ /dky-cs/vendor/python/async_timeout/
+COPY --from=dky-source /usr/lib/python3/dist-packages/async_timeout-5.0.1.dist-info/ /dky-cs/vendor/python/async_timeout-5.0.1.dist-info/
+COPY deployment/merged/dky-run.sh /dky-cs/run.sh
+COPY deployment/merged/dky-redis-tool.sh /dky-cs/bin/redis-server
+COPY deployment/merged/dky-redis-tool.sh /dky-cs/bin/redis-cli
+COPY README_TASK3_UNIFIED.md /dky-cs/README_UNIFIED.md
+# Original task-3 scripts use /root/... and command names on PATH. Provide
+# compatibility aliases only; do not overwrite task-1 files or change scripts.
+RUN test -x /LEO_TE_Controller/vendor/redis/bin/leo-queue-redis && \
+    chmod +x /dky-cs/run.sh /dky-cs/bin/* && mkdir -p /data && \
+    for file in dky-cs-boot.sh dky-cs-mac.sh dky-cs-status.sh dky-cs-stop.sh dky-selftest.sh dky-timeslice.sh recv_process_packets send.sh start-cs.sh cs.conf scripts cs.effective.env; do \
+        test ! -e /root/$file && test ! -L /root/$file && ln -s /dky-cs/$file /root/$file || exit 1; \
+    done && \
+    for tool in redis-server redis-cli; do \
+        test ! -e /usr/local/bin/$tool && test ! -L /usr/local/bin/$tool && ln -s /dky-cs/bin/$tool /usr/local/bin/$tool || exit 1; \
+    done && \
+    redis-server --version && redis-cli --version && \
+    PYTHONPATH=/dky-cs/vendor/python python3 -c 'import redis; assert redis.__version__ == "6.1.1"' && \
+    python3 -c 'import redis; assert redis.__version__ == "5.0.1"'
+LABEL org.leo-te.release="20261204-task3-unified" org.leo-te.role="frr-task3-task4-unified-preview" \
+      org.leo-te.task3-base="sha256:d162a3f7779eede196699341619907b177fd5593831b930afadaf2b44ddcafdf"

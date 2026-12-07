@@ -5,19 +5,25 @@ topology:
   area: SRv6
   level: 1
 queue:
+  # null: use local queue DB connection state on the chosen controller.
   redis_url: null
   redis_prefix: 'leo:queue:'
   max_age_seconds: 5
 telemetry:
+  format: dky_cs
   redis_url: null
+  redis_urls: []
+  # null: discover time slices from keys, use newest fresh sample per metric.
+  timeslice: null
   redis_key: 'leo:link_metrics'
-  max_age_seconds: 15
+  max_age_seconds: 60
 defaults:
   capacity_mbps: 16
   delay_ms: 10
   loss_rate: 0
 # Equivalent to the original penalty when loss_rate and loss_sample_packets are paired.
 drop_penalty_bytes: 1500
-# Optional fallback when telemetry provides a rate without the sample denominator.
-loss_penalty_ms: 0
+# External telemetry supplies a rate without the sample denominator.
+# Small fixed weight: 1% loss adds 0.1 ms equivalent queueing cost.
+loss_penalty_ms: 10
 demands: []

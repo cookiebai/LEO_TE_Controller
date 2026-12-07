@@ -14,9 +14,11 @@ from pathlib import Path
 if __package__:
     from .lsdb_integrate import read_lsdb, parse_lsdb, write_json, node_identity
     from .topo_sniffer_integrate import local_interface_report
+    from .queue_db_integrate import local_queue_url
 else:
     from lsdb_integrate import read_lsdb, parse_lsdb, write_json, node_identity
     from topo_sniffer_integrate import local_interface_report
+    from queue_db_integrate import local_queue_url
 
 
 def command(*args):
@@ -272,7 +274,7 @@ def main():
         p.add_argument('--interval', type=float, default=1)
         p.add_argument('--refresh', type=float, default=15, help='Neighbor mapping refresh interval')
         p.add_argument('--output', type=Path, default=Path('/run/leo-te/queue.json'))
-        p.add_argument('--redis-url', default=os.environ.get('TE_QUEUE_REDIS_URL'))
+        p.add_argument('--redis-url', default=os.environ.get('TE_QUEUE_REDIS_URL') or local_queue_url())
         p.add_argument('--redis-prefix', default='leo:queue:')
     args = parser.parse_args()
     if args.action == 'configure':

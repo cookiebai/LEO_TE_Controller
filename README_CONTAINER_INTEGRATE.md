@@ -14,12 +14,16 @@
 │   │   ├── __init__.py
 │   │   ├── lsdb_integrate.py
 │   │   ├── queue_agent_integrate.py
+│   │   ├── queue_db_integrate.py
 │   │   ├── topo_sniffer_integrate.py
+│   │   ├── telemetry_dky_integrate.py
 │   │   ├── lyapunov_solver_integrate.py
-│   │   └── sr_policy_sender_integrate.py
+│   │   ├── sr_policy_sender_integrate.py
+│   │   └── workflow_integrate.py
 │   ├── python_te_solver/
 │   │   ├── lyapunov_solver.py
 │   │   └── sid_compression.py
+│   ├── vendor/redis/          # 独立队列Redis及运行库
 │   ├── requirements.txt
 │   ├── run_integrate.sh
 │   └── README_CONTAINER_INTEGRATE.md
@@ -28,7 +32,7 @@
 └── etc/frr/
 ```
 
-包含当前外部联调所需的5个业务模块、2个算法模块、1个包初始化文件、2份YAML配置及依赖说明。原OpenSN宿主机专用脚本、历史工程、实验数据不进入节点镜像。课题三接口和打流吞吐量模块待后续整合。
+包含当前外部联调所需的8个业务模块、2个算法模块、1个包初始化文件、2份YAML配置及独立Redis服务。原OpenSN宿主机专用脚本、历史工程、实验数据不进入节点镜像。课题三原生Redis读取接口已适配，现场地址和打流吞吐量模块待确认。批量运行入口见 [一键流程](README_WORKFLOW_INTEGRATE.md)。
 
 ## 2. 路径清单
 
@@ -40,6 +44,7 @@
 | `/cfg.sh` | 可选节点身份文件 | 课题一提供；不存在时读取本地loopback |
 | `/run/leo-te/queue-config.json` | 队列配置结果 | configure生成 |
 | `/run/leo-te/queue.json` | 队列、独立拓扑快照 | sample或monitor生成 |
+| `/run/leo-te/queue-db/` | 独立Redis连接、配置及日志 | 控制卫星 `db start` 生成 |
 | `/run/leo-te/plan.json` | 网络指标及算法结果 | solver生成 |
 | `/run/leo-te/policy-state.json` | 历史策略状态 | sender生成 |
 | `/run/leo-te/policy-export.json` | 策略文件输出结果 | sender生成 |
@@ -53,6 +58,7 @@
 
 ```bash
 python3 /LEO_TE_Controller/integration/lsdb_integrate.py
+python3 /LEO_TE_Controller/integration/queue_db_integrate.py start
 python3 /LEO_TE_Controller/integration/queue_agent_integrate.py configure
 python3 /LEO_TE_Controller/integration/queue_agent_integrate.py sample
 python3 /LEO_TE_Controller/integration/lyapunov_solver_integrate.py
@@ -69,6 +75,7 @@ python3 /LEO_TE_Controller/integration/sr_policy_sender_integrate.py
 cd /platform/work/nodes/LEO_TE_Controller
 sh run_integrate.sh root
 sh run_integrate.sh lsdb
+sh run_integrate.sh db start
 sh run_integrate.sh queue configure
 sh run_integrate.sh queue sample
 sh run_integrate.sh solve
@@ -79,4 +86,4 @@ sh run_integrate.sh publish
 
 `/etc/frr/frr.conf`、`/cfg.sh` 和 `/path.cmd` 是实际节点容器内的接口，`/run/leo-te` 是运行期输出目录，不随工程移动。若课题五改变策略目录，可通过 `publish --output-dir` 指定，并保持课题一读取同一路径。
 
-实际运行前需要课题一完成节点配置和收敛，Redis地址及业务需求按现场配置填写。Redis是外部服务，本镜像只内置客户端。`/path.cmd` 是本节点的目录，跨节点访问仍需双方约定。`/run/leo-te` 存放运行期数据，不作为镜像中的历史结果。
+实际运行前需要课题一完成节点配置和收敛。在选定控制卫星启动独立队列Redis（6380），其他节点使用 `db url` 输出的地址上报；课题三遥测Redis是另一个服务，仍需填写现场可达地址。业务需求按实际配置填写。`/path.cmd` 是本节点的目录，跨节点访问仍需双方约定。`/run/leo-te` 存放运行期数据，不作为镜像中的历史结果。
