@@ -1148,9 +1148,10 @@ def parse_args():
         ),
     )
     args = parser.parse_args()
-    args.protocol = args.protocol or ["udp-native"]
-    if len({is_native_protocol(proto) for proto in args.protocol}) > 1:
+    protocols = args.protocol or ["udp-native"]
+    if len({is_native_protocol(proto) for proto in protocols}) > 1:
         parser.error("cannot mix native protocols with iperf3 protocols")
+    args.protocol = protocols[0] if len(protocols) == 1 else protocols
     if args.cycles < 1 or args.expected_flows < 1:
         parser.error("cycles and expected-flows must be positive")
     if args.measure_seconds < 10 or args.warmup_samples < 0 or args.min_samples < 1:

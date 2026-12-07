@@ -193,6 +193,12 @@ class RuntimeRecoveryTests(unittest.TestCase):
 
 
 class MixedProtocolTests(unittest.TestCase):
+    def test_default_protocol_remains_udp_native(self):
+        with patch.object(sys, 'argv', ['run_te_experiment.py']):
+            self.assertEqual(experiment.parse_args().protocol, 'udp-native')
+        with patch.object(sys, 'argv', ['run_te_experiment.py', '--protocol', 'udp']):
+            self.assertEqual(experiment.parse_args().protocol, 'udp')
+
     def test_parse_args_supports_mixed_native_protocols(self):
         with patch.object(
             sys,

@@ -2,8 +2,28 @@ import ast,json,sys,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
 from scripts import lab1200
+from deployment.scale1200.measurement_profile import measurement_profile
+from types import SimpleNamespace
 
 class Protected1200Tests(unittest.TestCase):
+ def test_legacy_measurement_profile_preserves_24_udp_72mbps_and_cpu_quota(self):
+  for scale in ('40x30','60x20'):
+   result=measurement_profile({},scale,lab1200.ROOT,lab1200.LAB,Path('/trial'))
+   self.assertEqual(result['command'],[str(lab1200.ROOT/'lab.sh'),'benchmark','--scale',scale,'--load','72000','--cycles','3','--seconds','60'])
+   self.assertEqual((result['quota'],result['protocols'],result['flows']),('200%','udp-native',24))
+  alternate=measurement_profile({'workload':'sixteen'},'60x20',lab1200.ROOT,lab1200.LAB,Path('/trial'))
+  self.assertEqual((alternate['flows'],alternate['seconds_per_phase'],alternate['quota']),(6784,30,'800%'))
+ def test_memory_override_does_not_waive_ssh_or_other_container_checks(self):
+  sample={'status':'not_started_memory_admission_failed','cpu_model':'i9-13900K','historical_trial_cgroup_peak_gib':42,'available_memory_gib':30,'total_memory_gib':62}
+  def command(argv):
+   if argv[:2]==['docker','ps']:return json.dumps({'Names':'opensn-iperf-source-zky'})
+   if argv[0]=='ss':return ''
+   return 'local-image'
+  with patch.object(lab1200,'check',return_value=sample),patch.object(lab1200,'cmd',side_effect=command),patch.object(lab1200.os,'sched_getaffinity',return_value=set(range(32))),patch.object(lab1200.os,'statvfs',return_value=SimpleNamespace(f_bavail=30*2**30,f_frsize=1)):
+   result=lab1200.preflight(allow_current_ram=True)
+   self.assertFalse(result['passed']);self.assertNotIn('relax_net_guard',result)
+   self.assertTrue(any('E_SSH_PEER' in e for e in result['errors']))
+   self.assertTrue(any('E_OLD_DEPLOYMENT' in e for e in result['errors']))
  def test_60x20_topology_and_trial_scale(self):
   parameters=lab1200.scale_parameters('60x20')
   self.assertEqual(parameters['expected_physical_links'],2382)
@@ -16,7 +36,7 @@ class Protected1200Tests(unittest.TestCase):
    resources=json.loads((p/'resource-admission.json').read_text())
    self.assertEqual(resources['expected_physical_links'],2382)
    self.assertEqual(lab1200.stage_status(p)['scale'],'60x20')
-   self.assertIn("'--scale',SCALE",(p/'validate_and_measure.py').read_text())
+   self.assertEqual(measurement_profile(resources,'60x20',lab1200.ROOT,lab1200.LAB,p)['command'][3],'60x20')
    self.assertIn('len(links)==EXPECTED_LINKS',(p/'deploy.py').read_text())
   with patch.object(lab1200,'preflight',return_value={'passed':True}) as check,patch.object(sys,'argv',['lab1200.sh','preflight','--scale','60x20']):
    self.assertEqual(lab1200.main(),0);check.assert_called_once_with(scale='60x20')

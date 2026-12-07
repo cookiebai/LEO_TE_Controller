@@ -409,11 +409,13 @@ export LEO_TE_RUNTIME_DIR="$RUNTIME_DIR"
 export PYTHONPYCACHEPREFIX="$PYCACHE_DIR"
 
 log "启动完整 baseline -> 求解 -> SRv6下发 -> Ping -> TE 流程"
+read -r -a transport_list <<< "${TE_PROTOCOLS:-udp-native}"
+protocol_args=()
+for transport in "${transport_list[@]}"; do protocol_args+=(--protocol "$transport"); done
 set +e
 "$PYTHON_BIN" -u "$SCRIPT_DIR/run_te_experiment.py" \
     --cycles "$CYCLES" \
-    --protocol udp-native \
-    --protocol tcp-native \
+    "${protocol_args[@]}" \
     --demand-total-kbps "$DEMAND_TOTAL_KBPS" \
     --measure-seconds "$MEASURE_SECONDS" \
     --warmup-samples 2 \

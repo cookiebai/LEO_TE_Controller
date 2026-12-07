@@ -268,7 +268,9 @@ def attach_16_sources(trial_dir: Path, idx_to_container, graph, access, admissio
         sat_idx = access[name]
         sat_c = idx_to_container[sat_idx]
         cname = f"src16-{token}-u{num:02}"
-        run_cmd(["docker", "rm", "-f", cname], check=False)
+        # Never remove a pre-existing container by a shortened trial name.
+        if run_cmd(["docker", "inspect", cname], check=False).returncode == 0:
+            raise RuntimeError(f"Source container name already exists: {cname}")
         argv = [
             "docker", "run", "-d", "--rm", "--name", cname,
             "--network", "none", "--cpuset-cpus", cpuset, "--memory", "256m",
@@ -920,9 +922,11 @@ def main():
         "completed_cycles": len(cycles),
         "mean_improvement_percent": mean_imp,
         "improvement_stddev_percent": std_imp,
-        "phase_stable": True,
+        # This workload records aggregate phase counters, not per-second stability samples.
+        "phase_stable": None,
         "paired_load_valid": paired_valid,
-        "target_met": mean_imp > 0.0,
+        "target_met": None,
+        "positive_improvement": mean_imp > 0.0,
         "milp": solution["milp"] if solution else None,
         "cycles": cycles,
     }
