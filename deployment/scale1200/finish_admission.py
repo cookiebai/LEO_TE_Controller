@@ -11,9 +11,9 @@ def adjacency(row):
  c.gate();result=dict(instance_id=row['instance_id'])
  try:
   if not c.valid(row):raise RuntimeError('PID identity changed')
-  p=subprocess.run(['vtysh','--vty_socket',f"/proc/{row['pid']}/root/run/frr",'-d','ospfd','-c','show ip ospf neighbor json'],capture_output=True,text=True,timeout=15)
-  data=json.loads(p.stdout)['neighbors'] if p.returncode==0 else {}
-  full={n.get('ifaceName','').split(':')[0] for values in data.values() for n in values if n.get('state','').startswith('Full')};missing=set(row['interfaces'])-full
+  p=subprocess.run(['vtysh','--vty_socket',f"/proc/{row['pid']}/root/run/frr",'-d','ospf6d','-c','show ipv6 ospf6 neighbor json'],capture_output=True,text=True,timeout=15)
+  data=json.loads(p.stdout)['neighbors'] if p.returncode==0 else []
+  full={n.get('interfaceName','').split(':')[0] for n in data if n.get('state','').lower().startswith('full')};missing=set(row['interfaces'])-full
   result.update(expected=len(row['interfaces']),full=len(full),missing=sorted(missing),healthy=not missing,returncode=p.returncode)
  except Exception as exc:result.update(healthy=False,error=repr(exc))
  return result

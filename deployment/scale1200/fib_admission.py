@@ -5,8 +5,8 @@ import control_ospf as c
 ROOT=c.ROOT;MAP='OPENSN_STARTUP_HOLD'
 
 def commands(row,holding):
- if holding:return ['zebra dplane limit 4096','zebra route-map delay-timer 0','route-map '+MAP+' deny 10','exit','ip protocol ospf route-map '+MAP]
- return ['no ip protocol ospf route-map '+MAP,'no route-map '+MAP,'no zebra route-map delay-timer']
+ if holding:return ['zebra dplane limit 4096','zebra route-map delay-timer 0','route-map '+MAP+' deny 10','exit','ipv6 protocol ospf6 route-map '+MAP]
+ return ['no ipv6 protocol ospf6 route-map '+MAP,'no route-map '+MAP,'no zebra route-map delay-timer']
 
 def apply(row,holding):
  c.gate();start=time.time();result=dict(time=start,instance_id=row['instance_id'],holding=holding)
@@ -17,7 +17,7 @@ def apply(row,holding):
   p=subprocess.run(prefix+['-f',str(path)],capture_output=True,text=True,timeout=20)
   if p.returncode:raise RuntimeError('Zebra gate configure: '+p.stdout+p.stderr)
   q=subprocess.run(prefix+['-c','show running-config'],capture_output=True,text=True,timeout=15)
-  if q.returncode or (('ip protocol ospf route-map '+MAP) in q.stdout)!=holding or ('zebra dplane limit 4096' not in q.stdout):raise RuntimeError('Zebra gate readback mismatch: '+q.stdout[-1500:])
+  if q.returncode or (('ipv6 protocol ospf6 route-map '+MAP) in q.stdout)!=holding or ('zebra dplane limit 4096' not in q.stdout):raise RuntimeError('Zebra gate readback mismatch: '+q.stdout[-1500:])
   result['readback']=q.stdout
   # Queue sizing is retained, while the transient deny-map is never persisted.
   config=Path('/proc')/str(row['pid'])/'root/etc/frr/frr.conf';original=config.read_text();properties=config.stat()
@@ -26,7 +26,7 @@ def apply(row,holding):
   if not holding:
    expected=set(json.loads((ROOT/'expected-prefixes.json').read_text()));deadline=time.monotonic()+90
    while True:
-    c.gate();p=subprocess.run(['nsenter','-t',str(row['pid']),'-n','--','ip','-j','-4','route','show'],capture_output=True,text=True,timeout=15)
+    c.gate();p=subprocess.run(['nsenter','-t',str(row['pid']),'-n','--','ip','-j','-6','route','show'],capture_output=True,text=True,timeout=15)
     fib=json.loads(p.stdout) if p.returncode==0 else []
     prefixes={v.get('dst','default') for v in fib if v.get('type','unicast')=='unicast' and 'linkdown' not in v.get('flags',[])};missing=expected-prefixes
     if not missing:break

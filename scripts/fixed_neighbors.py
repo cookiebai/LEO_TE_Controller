@@ -57,12 +57,12 @@ def peer_entries(links, inventories):
         if not re.fullmatch(r'(?:[0-9a-f]{2}:){5}[0-9a-f]{2}', mac):
             raise RuntimeError('Invalid peer MAC')
         networks = [ipaddress.ip_interface(f"{a['local']}/{a['prefixlen']}").network
-                    for a in local['addr_info'] if a['family'] == 'inet' and a['local'].startswith('10.')]
+                    for a in local['addr_info'] if a['family'] == 'inet6' and a['local'].startswith('fd10:')]
         addresses = [a['local'] for a in peer['addr_info']
-                     if (a['family'] == 'inet' and any(ipaddress.ip_address(a['local']) in net for net in networks))
+                     if (a['family'] == 'inet6' and any(ipaddress.ip_address(a['local']) in net for net in networks))
                      or (a['family'] == 'inet6' and a['scope'] == 'link')]
-        if not any(ipaddress.ip_address(a).version == 4 for a in addresses):
-            raise RuntimeError('Peer does not share the directly connected IPv4 subnet')
+        if not any(any(ipaddress.ip_address(a) in net for net in networks) for a in addresses):
+            raise RuntimeError('Peer does not share the directly connected IPv6 subnet')
         addresses += [a['local'] for a in inventories[dst]['interfaces']['lo']['addr_info']
                       if a['family'] == 'inet6' and a['local'].startswith('fd01:')]
         previous = {(n['dev'], n['dst']): n for n in inventories[src]['neighbors']}

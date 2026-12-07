@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 
 from scripts.collect_srv6_evidence import (
     choose_policy,
@@ -112,7 +113,7 @@ class Srv6EvidenceTests(unittest.TestCase):
 
     def test_account_paths_are_redacted_even_when_docker_truncates_them(self):
         cleaned = redact_account_paths(
-            "/home/lenovo/bxr_lab/file\n/home/lenovo/bxr_la…\n/home/bai/legacy"
+            f"{Path(__file__).resolve().parents[2]}/file\n/home/lenovo/bxr_la…\n/home/bai/legacy"
         )
         self.assertIn("<PROJECT_DIR>/file", cleaned)
         self.assertIn("<HOME>/bxr_la…", cleaned)

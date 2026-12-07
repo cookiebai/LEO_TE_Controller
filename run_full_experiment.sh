@@ -471,8 +471,8 @@ for cycle in data.get("cycles", []):
     print(f"  策略:     {policy['desired']}/"
           f"{policy['applied']}/{policy['queued']}")
     print(f"  Ping:     IPv6 {ping['srv6_ipv6_ping_ok']}/"
-          f"{ping['policies']}, IPv4-over-SRv6 "
-          f"{ping['srv6_ipv4_ping_ok']}/{ping['policies']}")
+          f"{ping['policies']}, IPv6业务-over-SRv6 "
+          f"{ping['srv6_business_ipv6_ping_ok']}/{ping['policies']}")
 print("\n完整 JSON:", path)
 PY
 else

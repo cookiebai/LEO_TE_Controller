@@ -13,7 +13,7 @@ from deployment.scale1200.memory_policy import FORMAL_MEMORY_WARN_GIB,FORMAL_MEM
 from deployment.scale1200.measurement_records import verified_record_directory
 BASE=LAB/'runtime/scale-tests/40x30';SOURCE=BASE/'20261121_controlfix';BACKEND=ROOT/'deployment/scale1200'
 POINTER=BASE/'manual1200-current.json';PYTHON=LAB/'.venv/bin/python'
-IMAGES=['realssd/satellite-router:latest','realssd/satellite-router:scale-controlfix-20261121','realssd/ground-station:scale-optimized-20261121','realssd/opensn_etcd','ubuntu:22.04']
+IMAGES=['realssd/satellite-router:latest','realssd/satellite-router:ipv6-20261207','realssd/ground-station:ipv6-20261207','realssd/opensn_etcd','ubuntu:22.04']
 SCALES=('40x30','60x20')
 class Failure(RuntimeError):pass
 
@@ -96,10 +96,10 @@ def preflight(probe=False,demo=False,scale='40x30',unlock_pcores=False,allow_cur
  hashes=read(SOURCE/'binary-sha256.json',{})
  if (SOURCE/'NodeDaemon').exists() and hashlib.sha256((SOURCE/'NodeDaemon').read_bytes()).hexdigest()!=hashes.get('NodeDaemon'):
   errors.append('E_BINARY：NodeDaemon与验收二进制哈希不符')
- for path,minimum in [('fs/inotify/max_user_instances',8192),('net/ipv4/neigh/default/gc_thresh3',9600),('net/core/netdev_max_backlog',20000)]:
+ for path,minimum in [('fs/inotify/max_user_instances',8192),('net/ipv4/neigh/default/gc_thresh3',9600),('net/ipv6/neigh/default/gc_thresh3',9600),('net/core/netdev_max_backlog',20000)]:
   try:
    actual=int((Path('/proc/sys')/path).read_text())
-   if actual<minimum:(warnings if demo else errors).append(f'E_KERNEL_LIMIT：{path}={actual}，低于已验证预设{minimum}')
+   if actual<minimum:(warnings if demo else errors).append(f'E_KERNEL_LIMIT：{path}={actual}，低于启动预设{minimum}')
   except OSError:errors.append('E_KERNEL_LIMIT：无法读取 '+path)
  result['disk_free_gib']=os.statvfs(LAB).f_bavail*os.statvfs(LAB).f_frsize/2**30
  result['startup_minimum_disk_gib']=14;result['runtime_stop_disk_gib']=12

@@ -158,7 +158,7 @@ def get_container_interfaces(
             "sh",
             "-c",
             (
-                "ip -4 -o addr show up | "
+                "ip -6 -o addr show up scope global | "
                 "while read -r index iface family ip_prefix rest; do "
                 "iface=${iface%%@*}; "
                 "[ \"$iface\" = lo ] && continue; "
@@ -182,7 +182,7 @@ def get_container_interfaces(
         if len(parts) != 3:
             continue
         iface, ip_prefix, iflink_raw = parts
-        if iface == "lo" or ip_prefix.startswith(("127.", "172.")):
+        if iface == "lo" or not ip_prefix.startswith("fd10:"):
             continue
         if (iface, ip_prefix) in seen:
             continue

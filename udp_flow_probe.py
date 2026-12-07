@@ -30,10 +30,11 @@ def wait_for_start(args):
 
 
 def run_tcp_server(args):
-    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
-    listener.bind(("0.0.0.0", args.port))
+    listener.bind(("::", args.port))
     listener.listen(1)
     listener.settimeout(0.2)
 
@@ -88,9 +89,10 @@ def run_server(args):
     wait_until(start_at)
     samples = [0] * args.duration
     packets = [0] * args.duration
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
-    sock.bind(("0.0.0.0", args.port))
+    sock.bind(("::", args.port))
     sock.settimeout(0.2)
     end_at = start_at + args.duration
     while time.time() < end_at:
@@ -127,13 +129,14 @@ def run_tcp_client(args):
 
     sock = None
     while time.time() < end_at:
-        candidate = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        candidate = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        candidate.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
         try:
             candidate.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             candidate.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1024 * 1024)
             candidate.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             try:
-                candidate.bind(("0.0.0.0", args.source_port))
+                candidate.bind(("::", args.source_port))
             except OSError:
                 pass
             candidate.settimeout(min(2.0, max(0.2, end_at - time.time())))
@@ -213,9 +216,10 @@ def run_client(args):
     # substantially reduce scheduler wakeups across the 24 source containers.
     batch = max(1, min(16, round(packets_per_second / 100.0)))
     spacing = batch / packets_per_second
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1024 * 1024)
-    sock.bind(("0.0.0.0", args.source_port))
+    sock.bind(("::", args.source_port))
     wait_until(start_at)
     end_at = start_at + args.duration
     next_send = start_at

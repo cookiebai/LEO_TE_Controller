@@ -22,18 +22,18 @@ REMOTE=r'''import hashlib,json,subprocess,time
 start=time.time(); result={}
 try:
  expected=set(json.load(open('/share/expected-prefixes.json')))
- ps=subprocess.run(['ps','-C','ospfd','-o','stat='],capture_output=True,text=True,timeout=2)
+ ps=subprocess.run(['ps','-C','ospf6d','-o','stat='],capture_output=True,text=True,timeout=2)
  result['live']=any(v and not v.startswith('Z') for v in ps.stdout.split())
- p=subprocess.run(['timeout','-k','1s','4s','ip','-j','-4','route','show'],capture_output=True,text=True,timeout=6)
+ p=subprocess.run(['timeout','-k','1s','4s','ip','-j','-6','route','show'],capture_output=True,text=True,timeout=6)
  result['returncode']=p.returncode
  routes=json.loads(p.stdout) if p.returncode==0 else []
  prefixes={v.get('dst','default') for v in routes if v.get('type','unicast')=='unicast' and 'linkdown' not in v.get('flags',[])};missing=sorted(expected-prefixes)
  import os
  topology=json.load(open('/share/topo/'+os.uname().nodename))
  expected_interfaces={name for name,end in topology['end_infos'].items() if end.get('type')=='Satellite'}
- query=subprocess.run(['timeout','-k','1s','8s','vtysh','-d','ospfd','-c','show ip ospf neighbor json'],capture_output=True,text=True,timeout=10)
- neighbors=json.loads(query.stdout)['neighbors'] if query.returncode==0 else {}
- full_interfaces={v.get('ifaceName','').split(':')[0] for values in neighbors.values() for v in values if v.get('state','').startswith('Full')}
+ query=subprocess.run(['timeout','-k','1s','8s','vtysh','-d','ospf6d','-c','show ipv6 ospf6 neighbor json'],capture_output=True,text=True,timeout=10)
+ neighbors=json.loads(query.stdout)['neighbors'] if query.returncode==0 else []
+ full_interfaces={v.get('interfaceName','').split(':')[0] for v in neighbors if v.get('state','').lower().startswith('full')}
  result.update(expected_adjacencies=len(expected_interfaces),full_adjacencies=len(full_interfaces),missing_adjacencies=len(expected_interfaces-full_interfaces),neighbor_returncode=query.returncode)
  result.update(prefixes=len(prefixes),expected=len(expected),missing=len(missing),missing_examples=missing[:10],fib_prefix_sha256=hashlib.sha256('\n'.join(sorted(prefixes)).encode()).hexdigest())
 except Exception as exc:result['error']=repr(exc)

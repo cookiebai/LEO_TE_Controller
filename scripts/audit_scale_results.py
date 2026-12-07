@@ -31,7 +31,7 @@ def audit(directory, scale):
                      and all(phase['total_cv'] <= .05 and phase['sent_load_ratio'] >= .98
                              and phase['min_flow_sent_ratio'] >= .98 for phase in (baseline, te))
                      and policy['desired'] == policy['applied'] == 24 and policy['queued'] == 0
-                     and ping['srv6_ipv4_ping_ok'] == ping['srv6_ipv6_ping_ok'] == 24),
+                     and ping.get('srv6_business_ipv6_ping_ok', ping.get('srv6_ipv4_ping_ok')) == ping['srv6_ipv6_ping_ok'] == 24),
         })
     topology = data.get('experiment', {}).get('topology', {})
     satellites = int(scale.split('x')[0]) * int(scale.split('x')[1])

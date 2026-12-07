@@ -86,16 +86,16 @@ def run():
  isl_bw=int(RESOURCES.get('isl_bandwidth_bps',2000000))
  ground_bw=int(RESOURCES.get('ground_bandwidth_bps',isl_bw))
  for index,link in enumerate(topology['links']):
-  a,b=link['end_indexes'];base=int(ipaddress.IPv4Address('10.0.0.0'))+index*4
-  link['address_infos']=[{'IPV4':str(ipaddress.IPv4Address(base+1))+'/30'},{'IPV4':str(ipaddress.IPv4Address(base+2))+'/30'}]
+  a,b=link['end_indexes'];base=int(ipaddress.IPv6Address('fd10::'))+((index+1)<<64)
+  link['address_infos']=[{'IPV6':str(ipaddress.IPv6Address(base+1))+'/64'},{'IPV6':str(ipaddress.IPv6Address(base+2))+'/64'}]
   # Fixed topology throughput trial: all original physical links enabled.
   bw=ground_bw if (a>=1200 or b>=1200) else isl_bw
   link['init_parameter']={'connect':1,'delay':int(get_propagation_delay_s(distance_meter(positions[a],positions[b]))*1e6),'bandwidth':bw,'loss':0}
  (ROOT/'topology-fixed.json').write_text(json.dumps(topology))
- (ROOT/'expected-prefixes.json').write_text(json.dumps([str(ipaddress.IPv4Network(link['address_infos'][0]['IPV4'],strict=False)) for link in topology['links']]))
+ (ROOT/'expected-prefixes.json').write_text(json.dumps([str(ipaddress.IPv6Network(link['address_infos'][0]['IPV6'],strict=False)) for link in topology['links']]))
  emu=json.loads((OPEN/'example/test_topologies/emu_config.json').read_text())
  for role,slug in [('Satellite','satellite-router'),('GroundStation','ground-station')]:
-  emu[role]['image']='realssd/'+slug+(':'+('scale-controlfix-20261121' if role=='Satellite' else 'scale-optimized-20261121'));emu[role]['resource_limit']={'nano_cpu':'500M','memory_byte':'256M'}
+  emu[role]['image']='realssd/'+slug+':ipv6-20261207';emu[role]['resource_limit']={'nano_cpu':'500M','memory_byte':'256M'}
  (ROOT/'emulation-config.json').write_text(json.dumps(emu,indent=2))
  lab.api('emulation/update',emu);lab.api('emulation/topology',topology)
  cli=EmulatorOperator('127.0.0.1',8080,async_pool_size=2)
@@ -159,7 +159,7 @@ def run():
    path=directory/(iid+'.json')
    try:
     ack=json.loads(path.read_text())
-    expected=sorted(v['IPV4'] for name,v in configs[iid]['link_infos'].items() if configs[iid]['end_infos'][name]['type']=='Satellite')
+    expected=sorted(v['IPV6'] for name,v in configs[iid]['link_infos'].items() if configs[iid]['end_infos'][name]['type']=='Satellite')
     if ack['passive'] and sorted(ack['networks'])==expected:ready.append(iid)
    except (FileNotFoundError,json.JSONDecodeError):pass
   state('waiting_for_all_passive_ospf_configurations',ready=len(ready),expected=1200)
@@ -173,7 +173,7 @@ def run():
   if not row['Name'].startswith('/Satellite_'):continue
   iid=row['Config']['Hostname'];c=configs[iid]
   interfaces=sorted(name for name in c['link_infos'] if c['end_infos'][name]['type']=='Satellite')
-  targets.append(dict(id=row['Id'],pid=row['State']['Pid'],container=row['Name'].lstrip('/'),instance_id=iid,interfaces=interfaces,networks=sorted(c['link_infos'][name]['IPV4'] for name in interfaces)))
+  targets.append(dict(id=row['Id'],pid=row['State']['Pid'],container=row['Name'].lstrip('/'),instance_id=iid,interfaces=interfaces,networks=sorted(c['link_infos'][name]['IPV6'] for name in interfaces)))
  (ROOT/'control-targets.json').write_text(json.dumps(sorted(targets,key=lambda r:r['instance_id']),indent=2))
  state('preparing_then_activating_ospf',satellites=1200)
  with (ROOT/'control.log').open('w') as out:

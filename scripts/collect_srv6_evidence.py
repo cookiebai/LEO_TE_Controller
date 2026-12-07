@@ -369,7 +369,7 @@ def capture_middle(
         raise RuntimeError("tcpdump 未在中间节点启动")
 
     ping6 = CommandResult("尚未执行", 1, "", "", 0)
-    ping4 = CommandResult("尚未执行", 1, "", "", 0)
+    ping_business = CommandResult("尚未执行", 1, "", "", 0)
     stop = CommandResult("尚未执行", 1, "", "", 0)
     try:
         ping6 = run_command(
@@ -387,17 +387,18 @@ def capture_middle(
             ],
             timeout=20,
         )
-        ping4 = run_command(
+        ping_business = run_command(
             [
                 "docker",
                 "exec",
                 policy["src"],
                 "ping",
+                "-6",
                 "-c",
                 "5",
                 "-W",
                 "2",
-                policy["dst_ipv4"],
+                policy["dst_ipv6"],
             ],
             timeout=20,
         )
@@ -431,7 +432,7 @@ def capture_middle(
     require_ok(copy_result)
     if not pcap_path.is_file() or pcap_path.stat().st_size <= 24:
         raise RuntimeError("中间节点 PCAP 为空或无效")
-    return [capture_result, stop, copy_result], ping6, ping4
+    return [capture_result, stop, copy_result], ping6, ping_business
 
 
 def inspect_mapping_commands(
@@ -529,7 +530,7 @@ def actual_configuration(policy: dict, links: dict[tuple[str, str], dict[str, st
         "",
         "~~~~bash",
         f"docker exec {path[0]} ip -6 route replace {policy['dst_sid']}/128 encap seg6 mode encap segs {sids} dev {src_iface}",
-        f"docker exec {path[0]} ip route replace {policy['dst_ipv4']}/32 encap seg6 mode encap segs {sids} dev {src_iface}",
+        f"docker exec {path[0]} ip -6 route replace {policy['dst_ipv6']}/128 encap seg6 mode encap segs {sids} dev {src_iface}",
         "~~~~",
         "",
         "路径节点公共配置模式：",
@@ -661,7 +662,7 @@ def main() -> int:
                 for key in ("desired", "applied", "queued", "solver_elapsed_seconds", "sender_elapsed_seconds")
             }
             summary["all_policy_ping"] = ping_state
-            if ping_state["srv6_ipv6_ping_ok"] != len(demands) or ping_state["srv6_ipv4_ping_ok"] != len(demands):
+            if ping_state["srv6_ipv6_ping_ok"] != len(demands) or ping_state["srv6_business_ipv6_ping_ok"] != len(demands):
                 raise RuntimeError(f"24 条策略 Ping 未全部通过：{ping_state}")
 
             policies = sorted(
@@ -687,10 +688,10 @@ def main() -> int:
                 path=path,
                 sids=policy["sids"],
                 destination_sid=policy["dst_sid"],
-                destination_ipv4=policy["dst_ipv4"],
+                destination_ipv6=policy["dst_ipv6"],
             )
 
-            capture_results, ping6, ping4 = capture_middle(policy, mid, mid_iface, pcap_path)
+            capture_results, ping6, ping_business = capture_middle(policy, mid, mid_iface, pcap_path)
             capture_raw = capture_results[0]
             capture_evidence = CommandResult(
                 f"tcpdump -i {mid_iface} -nn -s 0 -w srv6_middle.pcap 'ip6'",
@@ -699,7 +700,7 @@ def main() -> int:
                 capture_raw.stderr,
                 capture_raw.seconds,
             )
-            if ping6.returncode != 0 or ping4.returncode != 0:
+            if ping6.returncode != 0 or ping_business.returncode != 0:
                 raise RuntimeError("抓包期间的端到端 Ping 失败")
 
             pcap_decode = run_shell(

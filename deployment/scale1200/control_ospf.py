@@ -19,11 +19,10 @@ def valid(row):
 
 def batch_for(row,active):
  # Each emulated satellite link has exactly two endpoints: no DR is needed.
- lines=[]
- for name in sorted(row['interfaces']):lines+=['interface '+name,' ip ospf network point-to-point','exit']
- lines+=['router ospf',' redistribute connected',' timers throttle spf 1000 2000 10000',(' no' if active else '')+' passive-interface default']
- lines+=[' network '+v+' area 0.0.0.0' for v in row['networks']]
- return '\n'.join(lines+['exit'])+'\n'
+ lines=['ipv6 prefix-list OPENSN_CONNECTED seq 10 permit fd10::/16 le 128','ipv6 prefix-list OPENSN_CONNECTED seq 20 permit fd30::/16 le 128','route-map OPENSN_CONNECTED permit 10',' match ipv6 address prefix-list OPENSN_CONNECTED','exit','router ospf6',' redistribute connected route-map OPENSN_CONNECTED',' timers throttle spf 1000 2000 10000','exit']
+ for name in sorted(row['interfaces']):
+  lines+=['interface '+name,' ipv6 ospf6 network point-to-point',(' no' if active else '')+' ipv6 ospf6 passive',' ipv6 ospf6 area 0.0.0.0','exit']
+ return '\n'.join(lines)+'\n'
 
 def persist(row,active):
  base=Path('/proc')/str(row['pid'])/'root/etc/frr';path=base/'frr.conf'
@@ -31,16 +30,20 @@ def persist(row,active):
  backup=ROOT/'config-backups';backup.mkdir(exist_ok=True)
  saved=backup/(row['instance_id']+'.conf')
  if not saved.exists():saved.write_text(original)
- # Preserve all non-OSPF configuration; replace only this router's OSPF block.
- lines=[];inside=False
+ # Preserve non-OSPF configuration and the router's unique identifier.
+ lines=[];section=None
  for line in original.splitlines():
-  if line.strip()=='router ospf':inside=True;continue
-  if inside:
-   if line.startswith((' ','\t')):continue
-   if line.strip() in ['exit','!']:inside=False;continue
-   inside=False
-  if line.strip()!='end':lines.append(line)
- text='\n'.join(lines)+'\n'+batch_for(row,active)+'!\nend\n'
+  stripped=line.strip()
+  if stripped.startswith('interface '):section=stripped.split()[1]
+  elif stripped=='router ospf6':section='ospf6'
+  elif stripped in ('exit','!','end'):section=None
+  if section in row['interfaces'] and stripped.startswith(('ipv6 ospf6 ','no ipv6 ospf6 ')):continue
+  if section=='ospf6' and stripped.startswith(('redistribute connected','timers throttle spf')):continue
+  if stripped!='end':lines.append(line)
+ router_id=int(row['instance_id'],16)
+ router_id='.'.join(str((router_id>>shift)&255) for shift in (24,16,8,0))
+ batch=batch_for(row,active).replace('router ospf6\n','router ospf6\n ospf6 router-id '+router_id+'\n',1)
+ text='\n'.join(lines)+'\n'+batch+'!\nend\n'
  temp=base/('.opensn-control-'+row['instance_id']);temp.write_text(text)
  os.chmod(temp,stat.S_IMODE(properties.st_mode));os.chown(temp,properties.st_uid,properties.st_gid);os.replace(temp,path)
 
@@ -49,13 +52,17 @@ def configure(row,active):
  try:
   if not valid(row):raise RuntimeError('Container PID/cgroup identity mismatch')
   batches=ROOT/'control-batches';batches.mkdir(exist_ok=True);batch=batches/(row['instance_id']+'.cfg');batch.write_text(batch_for(row,active))
-  prefix=['vtysh','--vty_socket',f"/proc/{row['pid']}/root/run/frr",'-d','ospfd']
+  prefix=['vtysh','--vty_socket',f"/proc/{row['pid']}/root/run/frr",'-d','ospf6d']
   p=subprocess.run(prefix+['-f',str(batch)],capture_output=True,text=True,timeout=20)
   if p.returncode:raise RuntimeError('OSPF configure: '+p.stderr[-800:]+p.stdout[-800:])
   q=subprocess.run(prefix+['-c','show running-config'],capture_output=True,text=True,timeout=15)
-  expected=[str(ipaddress.IPv4Network(v,strict=False)) for v in row['networks']]
-  passive=bool(re.search(r'^\s*passive-interface default\s*$',q.stdout,re.M))
-  ok=q.returncode==0 and passive!=active and all('network '+v+' area' in q.stdout for v in expected) and q.stdout.count('ip ospf network point-to-point')==len(row['interfaces']) and 'timers throttle spf 1000 2000 10000' in q.stdout
+  config=q.stdout
+  blocks=dict(re.findall(r'^interface (\S+)\n((?:[ \t].*\n)*)',config,re.M))
+  ok=q.returncode==0 and all(
+   'ipv6 ospf6 area 0.0.0.0' in blocks.get(name,'')
+   and 'ipv6 ospf6 network point-to-point' in blocks.get(name,'')
+   and ('ipv6 ospf6 passive' in blocks.get(name,'')) != active
+   for name in row['interfaces']) and 'timers throttle spf 1000 2000 10000' in config
   if not ok:raise RuntimeError('OSPF readback mismatch: '+q.stdout[-1500:])
   if not valid(row):raise RuntimeError('PID identity changed before persistence')
   persist(row,active);result.update(verified=True,stdout=q.stdout)
@@ -64,9 +71,9 @@ def configure(row,active):
 
 def sample_neighbors(row):
  if not valid(row):return {'error':'identity changed'}
- prefix=['vtysh','--vty_socket',f"/proc/{row['pid']}/root/run/frr",'-d','ospfd']
+ prefix=['vtysh','--vty_socket',f"/proc/{row['pid']}/root/run/frr",'-d','ospf6d']
  try:
-  p=subprocess.run(prefix+['-c','show ip ospf neighbor json'],capture_output=True,text=True,timeout=8)
+  p=subprocess.run(prefix+['-c','show ipv6 ospf6 neighbor json'],capture_output=True,text=True,timeout=8)
   return {'instance_id':row['instance_id'],'neighbors':json.loads(p.stdout)}
  except Exception as exc:return {'instance_id':row['instance_id'],'error':repr(exc)}
 

@@ -17,7 +17,7 @@ r = redis.Redis(host='localhost', port=6379, decode_responses=True)
 POLICY_APPLIED_KEY = "te:policy:applied_signature"
 POLICY_APPLIED_DETAILS_KEY = "te:policy:applied"
 FLOW_DST_IP_KEY = "te:flow:dst_ip"
-SRV6_BASE_VERSION = 5
+SRV6_BASE_VERSION = 6
 MAX_SEGMENTS = 16
 
 _prepared_nodes = set()
@@ -66,28 +66,28 @@ def format_to_transit_sid(node_id):
     transit = (0xFD01 << 112) | (identity & ((1 << 112) - 1))
     return str(ipaddress.IPv6Address(transit))
 
-def get_node_10_ips(node):
-    cmd = "ip -4 -o addr show | awk '{print $4}' | grep '^10\\.' | cut -d'/' -f1"
+def get_node_business_ips(node):
+    cmd = "ip -6 -o addr show scope global | awk '{print $4}' | grep '^fd10:' | cut -d'/' -f1"
     success, out = execute_command_in_container(node, cmd)
     if not success:
         return []
     return [line.strip() for line in out.splitlines() if line.strip()]
 
 def get_route_src_ip(node, dst_ip):
-    cmd = f"ip route get {dst_ip} 2>/dev/null | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p' | head -1"
+    cmd = f"ip -6 route get {dst_ip} 2>/dev/null | sed -n 's/.* src \\([0-9a-fA-F:]*\\).*/\\1/p' | head -1"
     success, out = execute_command_in_container(node, cmd)
     return out.strip() if success else ""
 
-def get_dest_ipv4(dst_node, src_node=None):
-    """获取目标容器的业务 IPv4，尽量与 TrafficManager 选择的 receiver 地址一致。"""
-    ips = get_node_10_ips(dst_node)
+def get_dest_ipv6(dst_node, src_node=None):
+    """获取目标容器的业务 IPv6，尽量与 TrafficManager 选择的 receiver 地址一致。"""
+    ips = get_node_business_ips(dst_node)
     if not ips:
         return None
 
     if src_node:
         for candidate_ip in ips:
             sender_src_ip = get_route_src_ip(src_node, candidate_ip)
-            if not sender_src_ip.startswith("10."):
+            if not sender_src_ip.startswith("fd10:"):
                 continue
 
             receiver_reply_src_ip = get_route_src_ip(dst_node, sender_src_ip)
@@ -96,20 +96,20 @@ def get_dest_ipv4(dst_node, src_node=None):
 
     return ips[0]
 
-def get_policy_dest_ipv4(policy):
+def get_policy_dest_ipv6(policy):
     flow_id = policy.get("flow_id")
     if flow_id:
         try:
             selected_ip = r.hget(FLOW_DST_IP_KEY, flow_id)
-            if selected_ip:
+            if selected_ip and selected_ip in get_node_business_ips(policy["dst"]):
                 return selected_ip
         except Exception:
             pass
-    return get_dest_ipv4(policy["dst"], policy.get("src"))
+    return get_dest_ipv6(policy["dst"], policy.get("src"))
 
-def get_first_dest_ipv4(dst_node):
-    """兼容旧调用：获取目标容器第一个 10.x 数据面 IPv4。"""
-    cmd = "ip -4 -o addr show | awk '{print $4}' | grep '^10\\.' | cut -d'/' -f1 | head -1"
+def get_first_dest_ipv6(dst_node):
+    """兼容旧调用：获取目标容器第一个 fd10::/16 数据面 IPv6。"""
+    cmd = "ip -6 -o addr show scope global | awk '{print $4}' | grep '^fd10:' | cut -d'/' -f1 | head -1"
     success, out = execute_command_in_container(dst_node, cmd)
     ip = out.strip() if success else ""
     return ip or None
@@ -212,8 +212,8 @@ def ensure_node_sid(container_name):
         # `ip addr show` canonicalizes zero-padded IPv6 groups (024d -> 24d),
         # so a textual grep followed by `addr add` is not idempotent.  Let
         # iproute2 perform the idempotent update directly.
-        f"ip -6 addr replace {identity_sid}/128 dev lo || exit 1; "
-        f"ip -6 addr replace {sid}/128 dev lo || exit 1; "
+        f"ip -6 addr replace {identity_sid}/128 dev lo nodad || exit 1; "
+        f"ip -6 addr replace {sid}/128 dev lo nodad || exit 1; "
         "count=0; "
         "for iface in $(ls /sys/class/net); do "
         "[ \"$iface\" = lo ] && continue; "
@@ -367,24 +367,21 @@ def send_sr_policy_to_kernel(policy):
     dst_v6 = format_to_ipv6(dst)
     commands.append((f"{dst_v6}/128", f"ip -6 route replace {dst_v6}/128 encap seg6 mode encap segs {sids_str}" + (f" dev {out_iface}" if out_iface else "")))
 
-    dst_v4 = get_policy_dest_ipv4(policy)
-    if dst_v4:
-        commands.append((f"{dst_v4}/32", f"ip route replace {dst_v4}/32 encap seg6 mode encap segs {sids_str}" + (f" dev {out_iface}" if out_iface else "")))
+    dst_business = get_policy_dest_ipv6(policy)
+    if dst_business:
+        commands.append((f"{dst_business}/128", f"ip -6 route replace {dst_business}/128 encap seg6 mode encap segs {sids_str}" + (f" dev {out_iface}" if out_iface else "")))
     else:
-        print(f"⚠️ 未找到 {dst} 的 10.x IPv4，跳过 IPv4 业务流 SRv6 encap 路由")
+        print(f"未找到 {dst} 的 IPv6 业务地址，策略未生效")
+        return False
 
     install_and_verify = ["set -e"]
     install_and_verify.extend(cmd for _, cmd in commands)
+    # Read the exact installed prefix (route-get may initially return a cached
+    # pre-replacement lookup on a busy kernel). Real traffic is verified later.
     for target, _ in commands:
-        address = target.split("/")[0]
-        if ":" in address:
-            install_and_verify.append(
-                f"ip -6 route get {address} | grep -q 'encap seg6'"
-            )
-        else:
-            install_and_verify.append(
-                f"ip route get {address} | grep -q 'encap seg6'"
-            )
+        install_and_verify.append(
+            f"ip -6 route show exact {target} | grep -q 'encap seg6'"
+        )
     success, output = execute_command_in_container(
         src,
         "; ".join(install_and_verify),
@@ -404,7 +401,7 @@ def send_sr_policy_to_kernel(policy):
                 "path": path,
                 "segment_nodes": policy.get('segment_nodes',path[1:]),
                 "sids": clean_sids,
-                "dst_ipv4": dst_v4,
+                "dst_ipv6": dst_business,
                 "dst_sid": dst_v6,
                 "applied_at": time.time(),
                 "version": SRV6_BASE_VERSION,

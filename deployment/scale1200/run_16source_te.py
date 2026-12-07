@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Native 1200-node IPv4+OSPF + 16-source (6784 flows) + IPv4-over-SRv6 0-1 MILP TE runner."""
+"""Native 1200-node IPv6+OSPF + 16-source (6784 flows) + IPv6-over-SRv6 0-1 MILP TE runner."""
 
 import argparse
 from collections import defaultdict
@@ -32,7 +32,7 @@ LEGACY_BANDWIDTH_VERIFIED_RUNS = {"20261206_001808_3921362": (100.0, 1200.0)}
 EXCLUDED_RESULT_RUNS = {"20261206_193453_648145"}
 SECOND = 1_000_000_000
 
-IPV4_SETNS_WORKER = r'''
+IPV6_SETNS_WORKER = r'''
 import ctypes, heapq, json, os, resource, selectors, socket, sys, time
 from struct import Struct
 
@@ -78,7 +78,7 @@ def main():
                         received[ident] = set()
                         ep = (row["destination"], row["port"])
                         if ep not in node_listeners:
-                            conn = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                            conn = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
                             conn.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4194304)
                             conn.bind(ep)
                             conn.setblocking(False)
@@ -91,7 +91,7 @@ def main():
                         ident = row["id"]
                         sent[ident] = 0
                         outgoing[ident] = row
-                        conn = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                        conn = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
                         conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 2097152)
                         conn.bind((row["source"], 18000 + (ident % 40000)))
                         conn.setblocking(False)
@@ -199,18 +199,18 @@ def load_trial_topology(trial_dir: Path):
     for offset, g in enumerate(grounds):
         idx_to_container[1200 + offset] = f"GroundStation_{g['instance_id']}"
 
-    # Match link bandwidth/delay by IPv4 address pair from topology-fixed.json
+    # Match link bandwidth/delay by IPv6 address pair from topology-fixed.json
     ip_to_params = {}
     for link in topo["links"]:
-        ip_a = link["address_infos"][0]["IPV4"].split("/")[0]
-        ip_b = link["address_infos"][1]["IPV4"].split("/")[0]
+        ip_a = link["address_infos"][0]["IPV6"].split("/")[0]
+        ip_b = link["address_infos"][1]["IPV6"].split("/")[0]
         bw_mbps = float(link["init_parameter"]["bandwidth"]) * 8.0 / 1e6
         delay_ms = max(0.1, float(link["init_parameter"]["delay"]) / 1000.0)
         ip_to_params[ip_a] = (bw_mbps, delay_ms, ip_b)
         ip_to_params[ip_b] = (bw_mbps, delay_ms, ip_a)
 
-    # Build graph and per-node IPv4 directly from /share/topo/<instance_id>
-    node_ipv4 = {}
+    # Build graph and per-node IPv6 directly from /share/topo/<instance_id>
+    node_ipv6 = {}
     graph = nx.DiGraph()
     topo_dir = trial_dir / "runtime/share/topo"
     for idx, cname in idx_to_container.items():
@@ -218,12 +218,12 @@ def load_trial_topology(trial_dir: Path):
         tdata = json.loads((topo_dir / iid).read_text())
         for lid, end_info in tdata.get("end_infos", {}).items():
             peer_name = f"{end_info['type']}_{end_info['instance_id']}"
-            local_ip = tdata["link_infos"][lid]["IPV4"].split("/")[0]
-            node_ipv4.setdefault(idx, local_ip)
+            local_ip = tdata["link_infos"][lid]["IPV6"].split("/")[0]
+            node_ipv6.setdefault(idx, local_ip)
             bw_mbps, delay_ms, peer_ip = ip_to_params[local_ip]
             graph.add_edge(cname, peer_name, capacity=bw_mbps, delay=delay_ms, local_iface=lid, peer_ip=peer_ip)
 
-    return idx_to_container, node_ipv4, graph, admission, ground_instance_map
+    return idx_to_container, node_ipv6, graph, admission, ground_instance_map
 
 
 def parse_16_sources(archive: Path):
@@ -285,9 +285,9 @@ def attach_16_sources(trial_dir: Path, idx_to_container, graph, access, admissio
 
         src_pid = run_cmd(["docker", "inspect", "-f", "{{.State.Pid}}", cname]).stdout.strip()
         sat_pid = run_cmd(["docker", "inspect", "-f", "{{.State.Pid}}", sat_c]).stdout.strip()
-        host_ip = f"10.200.{num}.2"
-        gw_ip = f"10.200.{num}.1"
-        subnet = f"10.200.{num}.0/30"
+        host_ip = f"fd30:{num:x}::2"
+        gw_ip = f"fd30:{num:x}::1"
+        subnet = f"fd30:{num:x}::/64"
         r_if = f"acc{num:02}"
         h_if = f"eth0"
         tmp_a = f"va{token[:4]}{num:02}"
@@ -297,15 +297,15 @@ def attach_16_sources(trial_dir: Path, idx_to_container, graph, access, admissio
             f"ip link add {tmp_a} type veth peer name {tmp_b} && "
             f"ip link set {tmp_a} netns {sat_pid} name {r_if} && "
             f"ip link set {tmp_b} netns {src_pid} name {h_if} && "
-            f"nsenter -t {sat_pid} -n sh -ec 'ip link set {r_if} up && ip addr replace {gw_ip}/30 dev {r_if}' && "
-            f"nsenter -t {src_pid} -n sh -ec 'ip link set lo up && ip link set {h_if} up && ip addr replace {host_ip}/30 dev {h_if} && ip route replace default via {gw_ip} dev {h_if}'"
+            f"nsenter -t {sat_pid} -n sh -ec 'ip link set {r_if} up && ip -6 addr replace {gw_ip}/64 dev {r_if}' && "
+            f"nsenter -t {src_pid} -n sh -ec 'ip link set lo up && ip link set {h_if} up && ip -6 addr replace {host_ip}/64 dev {h_if} && ip -6 route replace default via {gw_ip} dev {h_if}'"
         )
         host_nsenter("/bin/sh", "-ec", shell)
         docker_exec(
-            sat_c, "vtysh", "-d", "ospfd",
+            sat_c, "vtysh", "-d", "ospf6d",
             "-c", "configure terminal",
-            "-c", "router ospf",
-            "-c", f"network {subnet} area 0.0.0.0",
+            "-c", "router ospf6",
+            "-c", "redistribute connected route-map OPENSN_CONNECTED",
             "-c", "end",
         )
         source_bindings[name] = {
@@ -322,16 +322,20 @@ def attach_16_sources(trial_dir: Path, idx_to_container, graph, access, admissio
         gnode = g0 if num in (1, 3, 5, 6) else g1
         sat_gw = g_sat[gnode]
         edge = graph[sat_gw][gnode]
-        ip = f"10.201.0.{num}"
-        docker_exec(gnode, "ip", "addr", "replace", f"{ip}/32", "dev", "lo")
-        docker_exec(sat_gw, "ip", "route", "replace", f"{ip}/32", "via", edge["peer_ip"], "dev", edge["local_iface"])
+        ip = f"fd31::{num:x}"
+        docker_exec(gnode, "ip", "-6", "addr", "replace", f"{ip}/128", "dev", "lo")
+        docker_exec(sat_gw, "ip", "-6", "route", "replace", f"{ip}/128", "via", edge["peer_ip"], "dev", edge["local_iface"])
         dst_bindings[name] = {"container": gnode, "router": gnode, "address": ip}
     for sat_gw in set(g_sat.values()):
         docker_exec(
-            sat_gw, "vtysh", "-d", "ospfd",
+            sat_gw, "vtysh", "-d", "ospf6d",
             "-c", "configure terminal",
-            "-c", "router ospf",
-            "-c", "redistribute kernel",
+            "-c", "ipv6 prefix-list OPENSN_GROUND seq 10 permit fd31::/16 le 128",
+            "-c", "route-map OPENSN_GROUND permit 10",
+            "-c", "match ipv6 address prefix-list OPENSN_GROUND",
+            "-c", "exit",
+            "-c", "router ospf6",
+            "-c", "redistribute kernel route-map OPENSN_GROUND",
             "-c", "end",
         )
 
@@ -342,7 +346,7 @@ def attach_16_sources(trial_dir: Path, idx_to_container, graph, access, admissio
     while True:
         all_ok = True
         for node in check_nodes:
-            routes = docker_exec(node, "ip", "-4", "route", "show").stdout
+            routes = docker_exec(node, "ip", "-6", "route", "show").stdout
             if any(p not in routes for p in expected_prefixes):
                 all_ok = False
                 break
@@ -355,7 +359,7 @@ def attach_16_sources(trial_dir: Path, idx_to_container, graph, access, admissio
     return source_bindings, dst_bindings, created_containers
 
 
-def build_packet_plan(raw_flows, idx_to_container, node_ipv4, source_bindings, dst_bindings, seconds, cap_mbps):
+def build_packet_plan(raw_flows, idx_to_container, node_ipv6, source_bindings, dst_bindings, seconds, cap_mbps):
     total = sum(r[2] for r in raw_flows)
     ratio = min(1.0, cap_mbps * 1e6 / total)
     plan = []
@@ -363,7 +367,7 @@ def build_packet_plan(raw_flows, idx_to_container, node_ipv4, source_bindings, d
         def resolve(ep):
             if isinstance(ep, int):
                 c = idx_to_container[ep]
-                return c, c, node_ipv4[ep]
+                return c, c, node_ipv6[ep]
             if ep in source_bindings:
                 b = source_bindings[ep]
                 return b["container"], b["router"], b["address"]
@@ -421,7 +425,7 @@ def run_udp_phase(label, plan, seconds, work_dir: Path, cpuset="8-31"):
                 [
                     "docker", "run", "--rm", "-i", "--user", "0:0", "--privileged", "--pid", "host", "--network", "host",
                     "--cpuset-cpus", cpuset, "--ulimit", "nofile=65536:65536",
-                    "--entrypoint", "python3", SOURCE_IMAGE, "-B", "-c", IPV4_SETNS_WORKER,
+                    "--entrypoint", "python3", SOURCE_IMAGE, "-B", "-c", IPV6_SETNS_WORKER,
                 ],
                 stdin=subprocess.PIPE, stdout=out, stderr=err, text=True,
             )
@@ -491,7 +495,7 @@ def run_udp_phase(label, plan, seconds, work_dir: Path, cpuset="8-31"):
     return summary
 
 
-def solve_ipv4_srv6_te(graph: nx.DiGraph, plan, k_paths=10):
+def solve_ipv6_srv6_te(graph: nx.DiGraph, plan, k_paths=10):
     od_flows = defaultdict(list)
     for f in plan:
         od_flows[(f["src_router"], f["dst_router"])].append(f)
@@ -590,7 +594,7 @@ def solve_ipv4_srv6_te(graph: nx.DiGraph, plan, k_paths=10):
     )
     solve_s = time.monotonic() - t0
     if sol.x is None:
-        raise RuntimeError(f"IPv4-over-SRv6 MILP failed: {sol.message}")
+        raise RuntimeError(f"IPv6-over-SRv6 MILP failed: {sol.message}")
 
     # Assign unique fd02:<hi>:<lo>::1 SID per unique chosen path
     path_sids = {}
@@ -632,23 +636,22 @@ def solve_ipv4_srv6_te(graph: nx.DiGraph, plan, k_paths=10):
         "active_flows": nf, "unique_paths": len(path_sids),
         "headends": len(headends), "transit_nodes": len(hop_routes),
     }
-    log(f"IPv4-over-SRv6 MILP solved: {info}")
+    log(f"IPv6-over-SRv6 MILP solved: {info}")
     return {
         "milp": info, "hop_routes": dict(hop_routes),
         "tail_addrs": dict(tail_addrs), "headends": headends,
     }
 
 
-def apply_ipv4_srv6(solution):
-    # Enable IPv6 + seg6 + rp_filter=0 and read per-interface fe80 link-local addresses on transit/tail nodes
+def apply_ipv6_srv6(solution):
+    # Enable IPv6 + seg6 and read per-interface fe80 link-local addresses on transit/tail nodes
     def enable_and_read_fe80(node):
         cmd = (
-            "sysctl -w net.ipv4.ip_forward=1 net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0 "
+            "sysctl -w net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0 "
             "net.ipv6.conf.all.forwarding=1 net.ipv6.conf.all.seg6_enabled=1 net.ipv6.conf.default.seg6_enabled=1 "
-            "net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0 >/dev/null 2>&1 || true; "
+            ">/dev/null 2>&1 || true; "
             'for f in /proc/sys/net/ipv6/conf/*/disable_ipv6; do echo 0 > "$f" 2>/dev/null || true; done; '
             'for f in /proc/sys/net/ipv6/conf/*/seg6_enabled; do echo 1 > "$f" 2>/dev/null || true; done; '
-            'for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 0 > "$f" 2>/dev/null || true; done; '
             "ip -6 -o addr show scope link"
         )
         out = docker_exec(node, "sh", "-c", cmd).stdout
@@ -689,39 +692,39 @@ def apply_ipv4_srv6(solution):
     with ThreadPoolExecutor(max_workers=24) as pool:
         list(pool.map(install_underlay, all_nodes))
 
-    # 2. Install IPv4 encap seg6 routes + per-flow ip -4 rules on headends
+    # 2. Install IPv6 encap seg6 routes + per-flow ip -6 rules on headends
     def install_headend(headend):
         spec = solution["headends"][headend]
         lines = []
         for t in spec["tables"]:
             lines.append(
-                f"route replace {t['dst']}/32 table {t['table']} proto static "
+                f"route replace {t['dst']}/128 table {t['table']} proto static "
                 f"encap seg6 mode encap segs {t['sid']} dev {t['egress']}"
             )
         for r in spec["rules"]:
             lines.append(
-                f"rule add priority {r['priority']} from {r['src']}/32 to {r['dst']}/32 "
+                f"rule add priority {r['priority']} from {r['src']}/128 to {r['dst']}/128 "
                 f"ipproto 17 dport {r['dport']} lookup {r['table']} protocol static"
             )
-        docker_exec(headend, "ip", "-4", "-batch", "-", input_text="\n".join(lines) + "\n")
+        docker_exec(headend, "ip", "-6", "-batch", "-", input_text="\n".join(lines) + "\n")
 
     with ThreadPoolExecutor(max_workers=24) as pool:
         list(pool.map(install_headend, list(solution["headends"])))
-    log(f"Installed IPv4-over-SRv6 (with via fe80 + per-iface seg6/rp_filter) on {len(solution['headends'])} headends, {len(all_nodes)} transit/tail nodes")
+    log(f"Installed IPv6-over-SRv6 (with via fe80 + per-iface seg6) on {len(solution['headends'])} headends, {len(all_nodes)} transit/tail nodes")
 
 
-def clear_ipv4_srv6(solution):
+def clear_ipv6_srv6(solution):
     def clear_headend(headend):
         spec = solution["headends"][headend]
         lines = []
         for r in spec["rules"]:
             lines.append(
-                f"rule del priority {r['priority']} from {r['src']}/32 to {r['dst']}/32 "
+                f"rule del priority {r['priority']} from {r['src']}/128 to {r['dst']}/128 "
                 f"ipproto 17 dport {r['dport']} lookup {r['table']} protocol static"
             )
         for t in spec["tables"]:
             lines.append(f"route flush table {t['table']}")
-        docker_exec(headend, "ip", "-4", "-batch", "-", input_text="\n".join(lines) + "\n", check=False)
+        docker_exec(headend, "ip", "-6", "-batch", "-", input_text="\n".join(lines) + "\n", check=False)
 
     with ThreadPoolExecutor(max_workers=16) as pool:
         list(pool.map(clear_headend, list(solution["headends"])))
@@ -741,7 +744,7 @@ def clear_ipv4_srv6(solution):
 
     with ThreadPoolExecutor(max_workers=16) as pool:
         list(pool.map(clear_underlay, all_nodes))
-    log("Cleared all IPv4-over-SRv6 policies and transit SIDs")
+    log("Cleared all IPv6-over-SRv6 policies and transit SIDs")
 
 
 def admission_link_mbps(admission, key):
@@ -835,7 +838,7 @@ def write_combined_load_summary(load_mbps, admission):
     nominal_load = int(round(float(load_mbps)))
     lines = [
         "",
-        f"========== 实验结果汇总 (1200星 IPv4+OSPF + 16业务源 IPv4-over-SRv6 TE, {nominal_load} Mbps) ==========",
+        f"========== 实验结果汇总 (1200星 IPv6+OSPF + 16业务源 IPv6-over-SRv6 TE, {nominal_load} Mbps) ==========",
         f"总状态: {status}",
         f"累计实验次数: {len(runs)}",
         f"累计已完成周期: {len(cycle_rows)}",
@@ -875,13 +878,13 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
     log(f"本次运行目录：{out_dir}")
 
-    idx_to_container, node_ipv4, graph, admission, ground_instance_map = load_trial_topology(args.trial_dir)
+    idx_to_container, node_ipv6, graph, admission, ground_instance_map = load_trial_topology(args.trial_dir)
     raw_flows, access = parse_16_sources(ARCHIVE)
     source_bindings, dst_bindings, created_containers = attach_16_sources(
         args.trial_dir, idx_to_container, graph, access, admission,
     )
     experiment_cpuset = admission.get("cpu_layout", {}).get("experiment", "8-31")
-    plan = build_packet_plan(raw_flows, idx_to_container, node_ipv4, source_bindings, dst_bindings, args.seconds, args.load_mbps)
+    plan = build_packet_plan(raw_flows, idx_to_container, node_ipv6, source_bindings, dst_bindings, args.seconds, args.load_mbps)
     log(f"Prepared 16-source workload: {len(plan)} flows, target={args.load_mbps:.1f} Mbps, {args.cycles} cycles x {args.seconds}s")
 
     solution = None
@@ -890,13 +893,13 @@ def main():
         for cyc in range(1, args.cycles + 1):
             base = run_udp_phase(f"baseline_{cyc}", plan, args.seconds, out_dir, cpuset=experiment_cpuset)
             if solution is None:
-                solution = solve_ipv4_srv6_te(graph, plan)
+                solution = solve_ipv6_srv6_te(graph, plan)
                 (out_dir / "milp-plan.json").write_text(json.dumps(solution["milp"], indent=2))
-            apply_ipv4_srv6(solution)
+            apply_ipv6_srv6(solution)
             try:
                 te = run_udp_phase(f"te_{cyc}", plan, args.seconds, out_dir, cpuset=experiment_cpuset)
             finally:
-                clear_ipv4_srv6(solution)
+                clear_ipv6_srv6(solution)
             imp = (te["received_mbps"] / base["received_mbps"] - 1.0) * 100.0 if base["received_mbps"] else 0.0
             cycles.append({"cycle": cyc, "baseline": base, "te": te, "improvement_percent": imp})
             log(f"[cycle {cyc}] baseline={base['received_mbps']:.2f} TE={te['received_mbps']:.2f} Mbps improvement={imp:+.2f}%")
@@ -933,7 +936,7 @@ def main():
     (out_dir / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2))
     lines = [
         "",
-        "========== 实验结果 (1200星 IPv4+OSPF + 16业务源 IPv4-over-SRv6 TE) ==========",
+        "========== 实验结果 (1200星 IPv6+OSPF + 16业务源 IPv6-over-SRv6 TE) ==========",
         f"状态: {result['status']}",
         f"已完成周期: {result['completed_cycles']}",
         f"平均提升: {mean_imp:.4f}%",

@@ -104,14 +104,16 @@ def has_container(name):
 def tune_scale_network(satellites):
     if satellites <= 120:
         return
-    # Each satellite has roughly four ARP neighbors. Linux's default global
-    # neighbor threshold (1024) is exhausted around 250 nodes and manifests as
-    # sendmsg ENOBUFS, broken ARP, and fragmented OSPF domains.
+    # Management remains unchanged. The business plane uses IPv6 NDP,
+    # including link-local OSPFv3 and SRv6 transit neighbors.
     threshold = max(8192, satellites * 8)
     settings = {
         'net.ipv4.neigh.default.gc_thresh1': threshold // 4,
         'net.ipv4.neigh.default.gc_thresh2': threshold // 2,
         'net.ipv4.neigh.default.gc_thresh3': threshold,
+        'net.ipv6.neigh.default.gc_thresh1': threshold // 4,
+        'net.ipv6.neigh.default.gc_thresh2': threshold // 2,
+        'net.ipv6.neigh.default.gc_thresh3': threshold,
         'net.core.netdev_max_backlog': 20000,
         'net.core.netdev_budget': 1200,
         'net.core.netdev_budget_usecs': 8000,

@@ -30,11 +30,11 @@ class FixedNeighborsTests(unittest.TestCase):
         self.links = [{'src': 'a', 'dst': 'b', 'local_iface': '1234abcd', 'status': 'UP'},
                       {'src': 'b', 'dst': 'a', 'local_iface': '1234abcd', 'status': 'UP'}]
         self.inventory = {}
-        for name, address, mac in [('a', '10.0.0.1', '02:00:00:00:00:01'),
-                                   ('b', '10.0.0.2', '02:00:00:00:00:02')]:
+        for name, address, mac in [('a', 'fd10:1::1', '02:00:00:00:00:01'),
+                                   ('b', 'fd10:1::2', '02:00:00:00:00:02')]:
             self.inventory[name] = {'neighbors': [], 'interfaces': {
                 '1234abcd': {'address': mac, 'addr_info': [
-                    {'family': 'inet', 'local': address, 'prefixlen': 30, 'scope': 'global'},
+                    {'family': 'inet6', 'local': address, 'prefixlen': 64, 'scope': 'global'},
                     {'family': 'inet6', 'local': 'fe80::' + ('1' if name == 'a' else '2'),
                      'prefixlen': 64, 'scope': 'link'}]},
                 'lo': {'addr_info': [{'family': 'inet6', 'local': 'fd01::' + ('1' if name == 'a' else '2'),
@@ -42,7 +42,7 @@ class FixedNeighborsTests(unittest.TestCase):
 
     def test_only_verified_direct_peers_are_pinned(self):
         plan = peer_entries(self.links, self.inventory)
-        self.assertEqual({entry['dst'] for entry in plan['a']}, {'10.0.0.2', 'fe80::2', 'fd01::2'})
+        self.assertEqual({entry['dst'] for entry in plan['a']}, {'fd10:1::2', 'fe80::2', 'fd01::2'})
         self.assertTrue(all(entry['lladdr'] == '02:00:00:00:00:02' for entry in plan['a']))
 
     def test_wrong_subnet_is_rejected(self):

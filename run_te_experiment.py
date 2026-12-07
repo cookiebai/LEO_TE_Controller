@@ -195,17 +195,12 @@ def wait_for_host_resources(args):
 def clean_container_srv6_routes(container):
     command = (
         "count=0; "
-        "for target in $(ip -o route show | "
-        "awk '/encap seg6/ {print $1}'); do "
-        "ip route del \"$target\" 2>/dev/null && count=$((count+1)); "
-        "done; "
         "for target in $(ip -6 -o route show | "
         "awk '/encap seg6/ {print $1}'); do "
         "ip -6 route del \"$target\" 2>/dev/null && count=$((count+1)); "
         "done; "
-        "remaining=$(ip -o route show | awk '/encap seg6/ {n++} END {print n+0}'); "
         "remaining6=$(ip -6 -o route show | awk '/encap seg6/ {n++} END {print n+0}'); "
-        "[ \"$remaining\" -eq 0 ] && [ \"$remaining6\" -eq 0 ] || exit 1; "
+        "[ \"$remaining6\" -eq 0 ] || exit 1; "
         "echo $count"
     )
     result = run(
@@ -246,8 +241,8 @@ def kill_all_iperf():
 
 def container_ospf_health(container):
     command = (
-        "routes=$(ip route show proto ospf | wc -l); "
-        "if ps -C ospfd -o stat= 2>/dev/null | "
+        "routes=$(ip -6 route show proto ospf | wc -l); "
+        "if ps -C ospf6d -o stat= 2>/dev/null | "
         "grep -qv '^[[:space:]]*Z'; then live=1; else live=0; fi; "
         "printf '%s %s\\n' \"$live\" \"$routes\""
     )
@@ -266,23 +261,16 @@ def container_ospf_health(container):
 def repair_container_ospf(container):
     command = (
         "stamp=$(date +%s); "
-        "if ! ps -C ospfd -o stat= 2>/dev/null | "
+        "if ! ps -C ospf6d -o stat= 2>/dev/null | "
         "grep -qv '^[[:space:]]*Z'; then "
-        "[ -e /var/run/frr/ospfd.pid ] && "
-        "mv /var/run/frr/ospfd.pid /var/run/frr/ospfd.pid.stale.$stamp; "
-        "[ -S /var/run/frr/ospfd.vty ] && "
-        "mv /var/run/frr/ospfd.vty /var/run/frr/ospfd.vty.stale.$stamp; "
-        "/usr/lib/frr/ospfd -d -F traditional -A 127.0.0.1 || exit 1; "
+        "[ -e /var/run/frr/ospf6d.pid ] && "
+        "mv /var/run/frr/ospf6d.pid /var/run/frr/ospf6d.pid.stale.$stamp; "
+        "[ -S /var/run/frr/ospf6d.vty ] && "
+        "mv /var/run/frr/ospf6d.vty /var/run/frr/ospf6d.vty.stale.$stamp; "
+        "/usr/lib/frr/ospf6d -d -F traditional -A 127.0.0.1 || exit 1; "
         "sleep 1; "
         "fi; "
-        # Rebuild one complete batch. The container daemon applies one link at
-        # a time; hundreds of concurrent vtysh calls can leave a live ospfd
-        # with only a subset of its interfaces configured.
-        "{ printf 'router ospf\\n    redistribute connected\\n'; "
-        "ip -o -4 addr show | awk '$4 ~ /^10\\./ "
-        "{printf \"    network %s area 0.0.0.0\\n\", $4}'; "
-        "} > /etc/frr/batch.txt; "
-        "vtysh -f /etc/frr/batch.txt || exit 1"
+        "if [ -e /share/ospf-active ]; then vtysh -b; else test -s /etc/frr/batch.txt && vtysh -d ospf6d -f /etc/frr/batch.txt; fi || exit 1"
     )
     run(["docker", "exec", container, "sh", "-c", command], timeout=20)
 
@@ -344,7 +332,7 @@ def select_reachable_destination(flow):
             "sh",
             "-c",
             (
-                "ip -4 -o addr show up | awk '$4 ~ /^10\\./ "
+                "ip -6 -o addr show up scope global | awk '$4 ~ /^fd10:/ "
                 "{split($4,a,\"/\"); print a[1]}'"
             ),
         ],
@@ -359,6 +347,7 @@ def select_reachable_destination(flow):
                 "exec",
                 flow["src"],
                 "ip",
+                "-6",
                 "route",
                 "get",
                 candidate,
@@ -369,7 +358,7 @@ def select_reachable_destination(flow):
         if (
             route.returncode != 0
             or " dev eth0" in route.stdout
-            or "src 10." not in route.stdout
+            or "src fd10:" not in route.stdout
         ):
             continue
         ping = run(
@@ -378,6 +367,7 @@ def select_reachable_destination(flow):
                 "exec",
                 flow["src"],
                 "ping",
+                "-6",
                 "-c",
                 "1",
                 "-W",
@@ -390,7 +380,7 @@ def select_reachable_destination(flow):
         if ping.returncode == 0:
             return candidate
     raise RuntimeError(
-        f"no OSPF-reachable receiver IPv4 for {flow['id']} "
+        f"no OSPF-reachable receiver IPv6 for {flow['id']} "
         f"({flow['src']} -> {flow['dst']}), candidates={candidates}"
     )
 
@@ -552,7 +542,7 @@ def start_phase_server(phase, flow, protocol, start_at, duration):
     else:
         command = (
             f"mkdir -p {CONTAINER_RESULT_DIR}; "
-            f"iperf3 -s -1 -p {flow['port']} -i 1 --json "
+            f"iperf3 -6 -s -1 -p {flow['port']} -B {flow['dst_ip']} -i 1 --json "
             f"> {paths['server']} 2> {paths['server_error']}"
         )
     result = run(
@@ -583,7 +573,7 @@ def start_phase_client(phase, flow, duration, protocol, start_at):
     else:
         protocol_args = "-u -l 1000" if protocol == "udp" else "-M 1200"
         command = (
-            f"iperf3 -c {flow['dst_ip']} -p {flow['port']} "
+            f"iperf3 -6 -c {flow['dst_ip']} -p {flow['port']} "
             f"-t {duration} -P 1 -i 1 -b {bandwidth_kbps}K "
             f"{protocol_args} --json "
             f"> {paths['client']} 2> {paths['client_error']}"
@@ -984,9 +974,9 @@ def install_te_snapshot(redis_client, expected_flows):
 def ping_policy(policy, attempts=3):
     source = policy["src"]
     sid = policy.get("dst_sid") or policy["sids"][-1]
-    destination_v4 = policy.get("dst_ipv4")
+    destination_business = policy.get("dst_ipv6")
     v6_ok = False
-    v4_ok = destination_v4 is None
+    business_ok = False
     for _ in range(attempts):
         if not v6_ok:
             v6 = run(
@@ -1006,26 +996,27 @@ def ping_policy(policy, attempts=3):
                 check=False,
             )
             v6_ok = v6.returncode == 0
-        if destination_v4 and not v4_ok:
-            v4 = run(
+        if destination_business and not business_ok:
+            business = run(
                 [
                     "docker",
                     "exec",
                     source,
                     "ping",
+                    "-6",
                     "-c",
                     "1",
                     "-W",
                     "2",
-                    destination_v4,
+                    destination_business,
                 ],
                 timeout=6,
                 check=False,
             )
-            v4_ok = v4.returncode == 0
-        if v6_ok and v4_ok:
+            business_ok = business.returncode == 0
+        if v6_ok and business_ok:
             break
-    return policy["flow_id"], v6_ok, v4_ok
+    return policy["flow_id"], v6_ok, business_ok
 
 
 def validate_policy_pings(redis_client, max_rounds=3):
@@ -1034,7 +1025,7 @@ def validate_policy_pings(redis_client, max_rounds=3):
         for value in redis_client.hvals("te:policy:applied")
     ]
     state = {
-        policy["flow_id"]: {"v6": False, "v4": False}
+        policy["flow_id"]: {"v6": False, "business": False}
         for policy in policies
     }
     rounds = 0
@@ -1042,7 +1033,7 @@ def validate_policy_pings(redis_client, max_rounds=3):
         pending = [
             policy for policy in policies
             if not state[policy["flow_id"]]["v6"]
-            or not state[policy["flow_id"]]["v4"]
+            or not state[policy["flow_id"]]["business"]
         ]
         if not pending:
             break
@@ -1059,22 +1050,22 @@ def validate_policy_pings(redis_client, max_rounds=3):
                 for policy in pending
             ]
             for future in as_completed(futures):
-                flow_id, current_v6, current_v4 = future.result()
+                flow_id, current_v6, current_business = future.result()
                 state[flow_id]["v6"] |= current_v6
-                state[flow_id]["v4"] |= current_v4
+                state[flow_id]["business"] |= current_business
     v6_failed = sorted(
         flow_id for flow_id, value in state.items() if not value["v6"]
     )
-    v4_failed = sorted(
-        flow_id for flow_id, value in state.items() if not value["v4"]
+    business_failed = sorted(
+        flow_id for flow_id, value in state.items() if not value["business"]
     )
     return {
         "policies": len(policies),
         "validation_rounds": rounds,
         "srv6_ipv6_ping_ok": len(policies) - len(v6_failed),
-        "srv6_ipv4_ping_ok": len(policies) - len(v4_failed),
+        "srv6_business_ipv6_ping_ok": len(policies) - len(business_failed),
         "srv6_ipv6_ping_failed": v6_failed,
-        "srv6_ipv4_ping_failed": v4_failed,
+        "srv6_business_ipv6_ping_failed": business_failed,
     }
 
 
@@ -1366,7 +1357,7 @@ def main(args=None):
         write_checkpoint(args, experiment, cycles)
         if (
             ping_state["srv6_ipv6_ping_ok"] != args.expected_flows
-            or ping_state["srv6_ipv4_ping_ok"] != args.expected_flows
+            or ping_state["srv6_business_ipv6_ping_ok"] != args.expected_flows
         ):
             raise RuntimeError(f"SRv6 ping validation failed: {ping_state}")
         te = run_external_phase(redis_client, "te", cycle, args, flows)

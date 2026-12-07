@@ -51,7 +51,7 @@ class PacingTests(unittest.TestCase):
             args = argparse.Namespace(
                 start_file=None, start_at=0.0, duration=5,
                 rate_kbps=4400, payload_bytes=1000,
-                source_port=30001, destination="127.0.0.1",
+                source_port=30001, destination="::1",
                 port=30002, output=str(output),
             )
             with patch.object(probe.socket, "socket", return_value=sock), \
@@ -189,7 +189,7 @@ class RuntimeRecoveryTests(unittest.TestCase):
             result = experiment.validate_policy_pings(redis_client)
         self.assertEqual(result["validation_rounds"], 2)
         self.assertEqual(result["srv6_ipv6_ping_ok"], 1)
-        self.assertEqual(result["srv6_ipv4_ping_ok"], 1)
+        self.assertEqual(result["srv6_business_ipv6_ping_ok"], 1)
 
 
 class MixedProtocolTests(unittest.TestCase):
@@ -249,8 +249,8 @@ class MixedProtocolTests(unittest.TestCase):
             self.assertTrue(result["target_met"])
 
     def test_tcp_probe_loopback_transfers_and_writes_json(self):
-        probe_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        probe_sock.bind(("127.0.0.1", 0))
+        probe_sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        probe_sock.bind(("::1", 0))
         port = probe_sock.getsockname()[1]
         probe_sock.close()
 
@@ -265,7 +265,7 @@ class MixedProtocolTests(unittest.TestCase):
                 start_file=str(start_file), duration=2, output=str(server_out),
             )
             client_args = argparse.Namespace(
-                transport="tcp", destination="127.0.0.1", port=port,
+                transport="tcp", destination="::1", port=port,
                 source_port=0, rate_kbps=800, payload_bytes=1000,
                 start_at=None, start_file=str(start_file), duration=2,
                 output=str(client_out),
