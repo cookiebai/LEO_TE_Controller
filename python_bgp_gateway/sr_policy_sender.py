@@ -5,13 +5,19 @@ import time
 import subprocess
 import ipaddress
 import hashlib
+import sys
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
+
+import networkx as nx
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from python_te_solver.sid_compression import SIDCompressor, forwarding_steps
 
 r = redis.Redis(host='localhost', port=6379, decode_responses=True)
 POLICY_APPLIED_KEY = "te:policy:applied_signature"
 POLICY_APPLIED_DETAILS_KEY = "te:policy:applied"
 FLOW_DST_IP_KEY = "te:flow:dst_ip"
-SRV6_BASE_VERSION = 4
+SRV6_BASE_VERSION = 5
 MAX_SEGMENTS = 16
 
 _prepared_nodes = set()
@@ -117,9 +123,9 @@ def find_out_interface(src_node, next_node):
         for key in keys:
             pipe.hgetall(key)
         _topology_iface_cache = {}
-        for data in pipe.execute():
+        for data in pipe.execute(raise_on_error=False):
             if (
-                data
+                isinstance(data, dict) and data
                 and data.get("status", "UP") == "UP"
                 and data.get("src")
                 and data.get("dst")
@@ -146,7 +152,7 @@ def build_sid_list(policy):
     """兼容求解器新格式 path 和旧格式 sids。Linux seg6 的 segs 使用正向路径。"""
     path = policy.get("path")
     if path and len(path) >= 2:
-        return [format_to_transit_sid(node) for node in path[1:]], path
+        return [format_to_transit_sid(node) for node in policy.get('segment_nodes',path[1:])], path
 
     raw_sids = policy.get("sids") or []
     sids = [format_to_ipv6(s) for s in raw_sids]
@@ -234,22 +240,27 @@ def ensure_node_sid(container_name):
     )
     return True, sid
 
-def prepare_srv6_paths(paths):
+def prepare_srv6_paths(paths, segment_lists=None):
     """批量准备节点 SID/NDP 与所有唯一逐跳 IPv6 基础路由。"""
     nodes = sorted({node for path in paths for node in path})
     with ThreadPoolExecutor(max_workers=4) as executor:
         node_results = list(executor.map(ensure_node_sid, nodes))
     ok = all(success for success, _ in node_results)
 
-    edges = sorted({
-        (current, next_node)
-        for path in paths
-        for current, next_node in zip(path[:-1], path[1:])
-    })
+    segment_lists = segment_lists or [path[1:] for path in paths]
+    # Direct routes make each actual adjacent node reachable. Additional remote
+    # segment routes preserve every physical hop between compressed endpoints.
+    routes = {(a,b):(b,False) for path in paths for a,b in zip(path,path[1:])}
+    for path, segments in zip(paths,segment_lists):
+        for current, target, next_node in forwarding_steps(path,segments):
+            key=(current,target); desired=(next_node,target!=next_node)
+            if key in routes and routes[key]!=desired:
+                print(f'Conflicting transit SID next hop: {key}');return False
+            routes[key]=desired
     pending = []
-    for current, next_node in edges:
+    for (current,target),(next_node,remote) in sorted(routes.items()):
         out_iface = find_out_interface(current, next_node)
-        next_sid = format_to_transit_sid(next_node)
+        next_sid = format_to_transit_sid(target)
         if not out_iface:
             print(
                 f"❌ 未找到 {current} -> {next_node} 的出口接口，"
@@ -257,8 +268,8 @@ def prepare_srv6_paths(paths):
             )
             ok = False
             continue
-        cache_key = (current, next_node)
-        desired = (next_sid, out_iface)
+        cache_key = (current,target)
+        desired = (next_sid, out_iface, next_node)
         if _sid_route_cache.get(cache_key) != desired:
             pending.append((
                 current,
@@ -266,21 +277,23 @@ def prepare_srv6_paths(paths):
                 next_sid,
                 out_iface,
                 cache_key,
-                desired,
+                desired, remote,
             ))
 
     def install_base(item):
-        current, _, next_sid, out_iface, _, _ = item
+        current, next_node, next_sid, out_iface, _, _, remote = item
+        gateway = f' via {format_to_transit_sid(next_node)}' if remote else ''
         success, output = execute_command_in_container(
             current,
-            f"ip -6 route replace {next_sid}/128 dev {out_iface}",
+            f"ip -6 route replace {next_sid}/128{gateway} dev {out_iface}" + (' onlink' if remote else ''),
         )
         return item, success, output
 
     with ThreadPoolExecutor(max_workers=4) as executor:
-        base_results = list(executor.map(install_base, pending))
+        base_results = list(executor.map(install_base,[p for p in pending if not p[-1]]))
+        base_results += list(executor.map(install_base,[p for p in pending if p[-1]]))
     for item, success, output in base_results:
-        current, _, next_sid, out_iface, cache_key, desired = item
+        current, _, next_sid, out_iface, cache_key, desired, _ = item
         if success:
             print(f"  [srv6-base] {current}: {next_sid}/128 -> {out_iface}")
             _sid_route_cache[cache_key] = desired
@@ -293,18 +306,35 @@ def prepare_srv6_paths(paths):
     return ok
 
 
-def prepare_srv6_path(path):
+def prepare_srv6_path(path, segments=None):
     """兼容单策略常驻模式。"""
-    return prepare_srv6_paths([path])
+    return prepare_srv6_paths([path],[segments or path[1:]])
+
+
+def validate_segments(policy):
+    path=policy.get('path')
+    if not path or 'segment_nodes' not in policy:
+        return policy
+    if len(path) < 2 or path[0] != policy['src'] or path[-1] != policy['dst']:
+        raise ValueError('Physical path does not match policy endpoints')
+    # Recompress against the actual current topology; never truncate the route.
+    find_out_interface(path[0],path[1])
+    graph=nx.DiGraph();graph.add_edges_from(_topology_iface_cache)
+    if any(not graph.has_edge(a,b) for a,b in zip(path,path[1:])):
+        raise ValueError('Physical path is no longer present in current topology')
+    segments=SIDCompressor(graph).compress(path) if policy['segment_nodes']!=path[1:] else path[1:]
+    return dict(policy,segment_nodes=segments)
 
 def send_sr_policy_to_kernel(policy):
+    try:
+        policy=validate_segments(policy)
+    except (ValueError,KeyError,TypeError) as exc:
+        print(f'Cannot encode policy on current topology: {exc}');return False
     src = policy["src"]
     dst = policy["dst"]
     sid_list, path = build_sid_list(policy)
     flow_id = policy.get("flow_id")
-    if flow_id:
-        r.hdel(POLICY_APPLIED_KEY, flow_id)
-        r.hdel(POLICY_APPLIED_DETAILS_KEY, flow_id)
+    # Preserve the previous applied record until a replacement succeeds.
 
     print("="*50)
     src_ip = format_to_transit_sid(src)
@@ -320,7 +350,7 @@ def send_sr_policy_to_kernel(policy):
     print(f"[执行中] 流 {policy.get('flow_id', '-')}: {src} -> {dst}")
     print(f"路径: {' -> '.join(path)}")
 
-    base_ok = prepare_srv6_path(path)
+    base_ok = prepare_srv6_path(path, policy.get('segment_nodes'))
     if not base_ok:
         print("❌ SRv6 基础路径准备失败，不记录 applied 标记")
         print("="*50)
@@ -372,6 +402,7 @@ def send_sr_policy_to_kernel(policy):
                 "src": src,
                 "dst": dst,
                 "path": path,
+                "segment_nodes": policy.get('segment_nodes',path[1:]),
                 "sids": clean_sids,
                 "dst_ipv4": dst_v4,
                 "dst_sid": dst_v6,
@@ -395,6 +426,14 @@ def send_sr_policy_to_kernel(policy):
         print(f"❌ SRv6 encap 路由安装或核验失败: {output.strip()}")
     print("="*50)
     return encap_ok
+
+def try_send_policy(policy):
+    """An individual installation error must not prevent unrelated policies."""
+    try:
+        return send_sr_policy_to_kernel(policy)
+    except Exception as exc:
+        print(f"Policy installation failed ({policy.get('flow_id', '-')}): {exc}")
+        return False
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description="Install OpenSN SRv6 policies")
@@ -434,11 +473,10 @@ if __name__ == '__main__':
             f"edges={len({edge for path in paths for edge in zip(path[:-1], path[1:])})}"
         )
         if not prepare_srv6_paths(paths):
-            print("❌ 批量 SRv6 基础数据面准备失败")
-            raise SystemExit(1)
+            print("部分基础路径准备失败，继续逐条处理可用策略")
 
         with ThreadPoolExecutor(max_workers=4) as executor:
-            applied = list(executor.map(send_sr_policy_to_kernel, policies))
+            applied = list(executor.map(try_send_policy, policies))
         if not all(applied):
             print(
                 f"❌ 策略批量下发不完整: "
@@ -457,6 +495,7 @@ if __name__ == '__main__':
                 if "src" not in policy or "dst" not in policy:
                     print(f"忽略缺失 src/dst 的策略: {policy}")
                     continue
+                _topology_iface_cache = None
                 send_sr_policy_to_kernel(policy)
         except Exception as e:
             print(f"异常循环: {e}")

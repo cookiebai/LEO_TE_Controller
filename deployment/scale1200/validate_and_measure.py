@@ -4,6 +4,7 @@ import concurrent.futures, hashlib, importlib.util, json, os, signal, subprocess
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent;LAB=Path('/home/lenovo/bxr_lab');CTRL=LAB/'LEO_TE_Controller'
 os.sched_setaffinity(0,set(range(16,32)));os.nice(15)
+SCALE=json.loads((ROOT/'resource-admission.json').read_text()).get('scale','40x30')
 spec=importlib.util.spec_from_file_location('trial_deploy',ROOT/'deploy.py')
 # Avoid importing deployment script, whose entry point intentionally starts a run.
 def state(stage,**kw):
@@ -96,10 +97,10 @@ def run():
  env=dict(TE_PRESERVE_EXITED_CONTAINERS='1',TE_TMP_RESULT_DIR=str(ROOT/'measurement-tmp'),OPENSN_NETWORK_CONTAINER='opensn_node_daemon',NO_PROXY='127.0.0.1,localhost',no_proxy='127.0.0.1,localhost',TOPO_SNIFF_WORKERS='4',TOPO_HOST_COMMAND_TIMEOUT='180',OPENBLAS_NUM_THREADS='2',OMP_NUM_THREADS='2',MKL_NUM_THREADS='2',PYTHONPATH=str(bounded)+os.pathsep+str(CTRL),PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION='python',TMPDIR=str(LAB/'tmp'))
  argv=['docker','run','--rm','--name','bxr1200-measure-launch-20261121d','--label','opensn.trial=20261121_controlfix','--privileged','--pid','host','--network','host','--cpuset-cpus','16-31','--cpus','0.3','--memory','128m','--entrypoint','nsenter','ubuntu:22.04','-t','1','-m','-p','--','/bin/systemd-run','--unit=bxr1200-20261121d-measure','--slice=bxr1200-20261121d.slice','--uid=lenovo','--gid=lenovo','--property=SupplementaryGroups=docker','--property=CPUQuota=200%','--property=CPUWeight=10000','--property=AllowedCPUs=16-31','--property=MemoryMax=8G','--property=Nice=15','--working-directory='+str(CTRL),'--wait','--pipe','--collect']
  argv.extend('--setenv='+k+'='+v for k,v in env.items())
- argv.extend([str(CTRL/'lab.sh'),'benchmark','--scale','40x30','--load','72000','--cycles','3','--seconds','60'])
+ argv.extend([str(CTRL/'lab.sh'),'benchmark','--scale',SCALE,'--load','72000','--cycles','3','--seconds','60'])
  (ROOT/'measurement-command.json').write_text(json.dumps(argv,indent=2))
  before=existing_runs(CTRL)
- state('benchmark_starting',satellites=1200,flows=24,offered_load_kbps=72000,cycles=3,seconds_per_phase=60)
+ state('benchmark_starting',scale=SCALE,satellites=1200,flows=24,offered_load_kbps=72000,cycles=3,seconds_per_phase=60)
  with (ROOT/'benchmark.log').open('w') as out:
   proc=subprocess.Popen(argv,stdout=out,stderr=subprocess.STDOUT)
   try:

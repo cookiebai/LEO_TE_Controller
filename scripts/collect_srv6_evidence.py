@@ -495,9 +495,10 @@ def path_markdown(
         for index, node in enumerate(path)
     )
     rows = [
-        "| 跳 | 当前节点 | 下一节点 | 当前出口接口 | 当前宿主 veth | 下一节点收包接口 | 下一节点宿主 veth | 下一 transit SID |",
+        "| 跳 | 当前节点 | 下一节点 | 当前出口接口 | 当前宿主 veth | 下一节点收包接口 | 下一节点宿主 veth | 当前目的 transit SID |",
         "|---:|---|---|---|---|---|---|---|",
     ]
+    segments = iter(policy.get('segment_nodes') or path[1:]); active = next(segments,None)
     for index, (current, nxt) in enumerate(zip(path[:-1], path[1:]), 1):
         forward = links.get((current, nxt), {})
         reverse = links.get((nxt, current), {})
@@ -511,9 +512,11 @@ def path_markdown(
                 out_host=forward.get("host_iface", "N/A"),
                 in_iface=reverse.get("local_iface", "N/A"),
                 in_host=reverse.get("host_iface", "N/A"),
-                sid=transit_sid(nxt),
+                sid=transit_sid(active or nxt),
             )
         )
+        if nxt == active:
+            active = next(segments,None)
     return diagram, "\n".join(rows)
 
 
@@ -538,9 +541,11 @@ def actual_configuration(policy: dict, links: dict[tuple[str, str], dict[str, st
         "ip -6 addr replace <fd00-identity-SID>/128 dev lo",
         "ip -6 addr replace <fd01-transit-SID>/128 dev lo",
         "ip -6 route replace <next-transit-SID>/128 dev <out-iface>",
+        "# 压缩段跨多跳时，沿完整物理路径安装到该段终点的路由：",
+        "ip -6 route replace <segment-transit-SID>/128 via <next-transit-SID> dev <out-iface> onlink",
         "~~~~",
         "",
-        "> 本项目没有配置 `seg6local` 或 `action End*` 路由。中间/目的节点使用 lo 上的 fd01 transit SID、逐跳 `/128 dev` 路由以及 Linux 内核 SRH 处理；因此 PDF 所列 `seg6local / End` 项的真实结果是“不适用/未配置”，而不是漏采集。",
+        "> 本项目没有配置 `seg6local` 或 `action End*` 路由。路径节点使用 lo 上的 fd01 transit SID、SID 基础路由以及 Linux 内核 SRH 处理；压缩段内的中间节点通过实际下一跳转发外层 IPv6 报文。",
     ]
     return "\n".join(lines)
 

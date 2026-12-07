@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Build the existing OpenSN page and its actual-count API; launch no network."""
-import hashlib,json,os,shutil,subprocess
+import hashlib,json,os,shutil,subprocess,sys
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+from scripts.cpu_layout import current_cpu_layout
+
 OPEN=ROOT.parent/'OpenSN-Library'
 OUTPUT=ROOT/'build/scale1200'
 
@@ -19,7 +22,8 @@ def verified_binary():
  return binary
 
 def main():
- os.sched_setaffinity(0,set(os.sched_getaffinity(0))&{16,17});os.nice(10)
+ layout=current_cpu_layout();start=layout['experiment_start']
+ os.sched_setaffinity(0,{start,start+1});os.nice(10)
  env=dict(os.environ,GOMAXPROCS='2',GOMEMLIMIT='768MiB',GOFLAGS='-p=2',GOTOOLCHAIN='local',GOPROXY='off',GENERATE_SOURCEMAP='false',NODE_OPTIONS='--max-old-space-size=1536')
  cache=ROOT.parent/'.cache/conda'
  node=shutil.which('node')

@@ -9,8 +9,9 @@ te_engine:
   polling_interval_ms: 500
   # 拥塞阈值 (百分比)，超过此值触发集中式绕路计算
   congestion_threshold_percent: 80.0
-  # 最大 SID 深度限制 (硬件限制)
+  # 最大压缩后 SID 数量（不是物理跳数）
   max_sid_depth: 16
+  sid_compression: true
   # 星历预测提前量 (秒) - 预留字段
   ephemeris_lookahead_sec: 5
 

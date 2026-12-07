@@ -4,11 +4,18 @@ import json
 import yaml
 import redis
 import hashlib
+import math
+from pathlib import Path
 import networkx as nx
 import numpy as np
 from itertools import islice
 from scipy.optimize import Bounds, LinearConstraint, milp
 from scipy.sparse import lil_matrix
+
+if __package__:
+    from .sid_compression import SIDCompressor
+else:
+    from sid_compression import SIDCompressor
 
 class LyapunovSolver:
     def __init__(self, config_path):
@@ -38,6 +45,7 @@ class LyapunovSolver:
         self.max_sid_depth = int(
             self.config.get('te_engine', {}).get('max_sid_depth', 16)
         )
+        self.sid_compression = bool(self.config.get('te_engine', {}).get('sid_compression', False))
 
         self._replace_policy_script = self.r.register_script(
             """
@@ -71,6 +79,7 @@ class LyapunovSolver:
             "src": policy["src"],
             "dst": policy["dst"],
             "path": policy["path"],
+            "segment_nodes": policy.get("segment_nodes", []),
         }
         raw = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
@@ -92,7 +101,16 @@ class LyapunovSolver:
         signature = self._policy_signature(policy)
         old_signature = self.r.hget(self.policy_state_key, state_field)
         if old_signature == signature:
-            return False
+            # A desired policy is not proof of successful installation.
+            try:
+                applied = json.loads(self.r.hget('te:policy:applied', state_field) or '{}')
+                if (applied.get('path') == policy['path'] and
+                        applied.get('segment_nodes', applied.get('path', [])[1:]) == policy.get('segment_nodes', policy['path'][1:])):
+                    return False
+            except (ValueError, TypeError, AttributeError):
+                pass
+            self._replace_queued_policy(policy)
+            return True
 
         now = time.time()
         changed_at = float(self.r.hget(self.policy_changed_at_key, state_field) or 0)
@@ -131,7 +149,36 @@ class LyapunovSolver:
             "dst": path[-1],
             "weight": route['weight_ratio'],
             "path": path,
+            "segment_nodes": route.get('segment_nodes', path[1:]),
         }
+
+    def recover_previous_policies(self, graph, flows, successful_ids):
+        """Reuse only previously applied physical paths that remain live."""
+        restored = 0
+        compressor = SIDCompressor(graph) if self.sid_compression else None
+        for flow in flows:
+            flow_id = flow['id']
+            if flow_id in successful_ids:
+                continue
+            try:
+                record = self.r.hget('te:policy:applied',flow_id)
+                if not record:
+                    continue
+                old = json.loads(record);path = old['path']
+                if (path[0],path[-1]) != (flow['src'],flow['dst']) or any(not graph.has_edge(a,b) for a,b in zip(path,path[1:])):
+                    continue
+                segments = compressor.compress(path) if compressor else path[1:]
+                if self.max_sid_depth is not None and len(segments)>self.max_sid_depth:
+                    continue
+                policy = dict(flow_id=flow_id, src=flow['src'],dst=flow['dst'],path=path,segment_nodes=segments,weight=1.0)
+                self._replace_queued_policy(policy)
+                pipe=self.r.pipeline(transaction=True)
+                pipe.hset(self.policy_details_key,flow_id,json.dumps(policy,separators=(',',':')))
+                pipe.hset(self.policy_state_key,flow_id,self._policy_signature(policy));pipe.execute()
+                restored += 1
+            except (redis.RedisError,ValueError,TypeError,KeyError,IndexError) as exc:
+                print(f'[fallback] {flow_id}: {exc}')
+        return restored
 
     def fetch_network_state(self):
         """
@@ -148,7 +195,11 @@ class LyapunovSolver:
         keys = self.r.keys("topo:link:*")
 
         for key in keys:
-            data = self.r.hgetall(key)
+            try:
+                data = self.r.hgetall(key)
+            except redis.RedisError as exc:
+                print(f'[topology] skipped unreadable link {key}: {type(exc).__name__}')
+                continue
             if not data:
                 continue
 
@@ -156,8 +207,10 @@ class LyapunovSolver:
             if data.get('status', 'UP') != 'UP':
                 continue
 
-            u = data['src']
-            v = data['dst']
+            u = data.get('src')
+            v = data.get('dst')
+            if not u or not v or u == v:
+                continue
             link_id = key.replace("topo:link:", "")
 
             # 从 telemetry:queue:<src> 获取该链路的队列积压
@@ -166,11 +219,18 @@ class LyapunovSolver:
             queue_backlog = self._fetch_queue_for_link(u, v, link_id, data)
 
             # 提取延迟和容量
-            delay = float(data.get('delay', 10.0))  # ms
-            capacity = float(data.get('capacity', 1000.0))  # Mbps
+            def metric(value, default, positive=False):
+                try:
+                    n=float(value)
+                    if math.isfinite(n) and (n>0 if positive else n>=0):return n
+                except (ValueError,TypeError):pass
+                return default
+            delay = metric(data.get('delay'), 10.0)  # ms
+            capacity = metric(data.get('capacity'), 16.0, True)  # Mbps
+            queue_backlog = metric(queue_backlog,0.0)
 
             # 额外提取 utilization 作为参考（但主要用队列积压作为拥塞指标）
-            utilization = float(data.get('utilization', 0.0))  # 百分比
+            utilization = metric(data.get('utilization'), 0.0)  # 百分比
 
             G.add_edge(u, v,
                        delay=delay,
@@ -255,6 +315,8 @@ class LyapunovSolver:
             return None
 
         valid_flows = []
+        compressor = SIDCompressor(G) if getattr(self,'sid_compression',False) else None
+        encoded = {}
         for flow in flows:
             if flow['src'] not in G:
                 print(f"[警告] 流 {flow['id']} 源节点 {flow['src']} 不在拓扑图中，跳过")
@@ -268,10 +330,15 @@ class LyapunovSolver:
                 flow['dst'],
                 self.K,
             )
-            paths = [
-                path for path in paths
-                if len(path) - 1 <= self.max_sid_depth
-            ]
+            feasible = []
+            for path in paths:
+                if len(path) < 2:
+                    continue
+                segments = compressor.compress(path) if compressor else path[1:]
+                if self.max_sid_depth is None or len(segments) <= self.max_sid_depth:
+                    encoded[tuple(path)] = segments
+                    feasible.append(path)
+            paths = feasible
             if not paths:
                 print(f"[警告] 流 {flow['id']} 找不到连通路径，跳过")
                 continue
@@ -459,6 +526,7 @@ class LyapunovSolver:
                 planned_load_kbps[edge] += demand
             results[flow['id']] = [{
                 'path': candidate['path'],
+                'segment_nodes': encoded[tuple(candidate['path'])],
                 'allocated_bw': demand,
                 'weight_ratio': 1.0,
                 'objective': float(candidate['path_cost']),
@@ -541,6 +609,8 @@ class LyapunovSolver:
 
                 if G.number_of_nodes() == 0:
                     print("[等待] 未检测到拓扑数据，等待数据平面注入...")
+                    if once:
+                        break
                     time.sleep(polling_ms / 1000.0)
                     continue
 
@@ -579,7 +649,11 @@ class LyapunovSolver:
                     print(f"[t] 检测到拥塞链路: {congested_links}")
 
                 # 3. 求解 Lyapunov 优化问题
-                results = self.solve_lyapunov_mcf(G, flows)
+                try:
+                    results = self.solve_lyapunov_mcf(G, flows) or {}
+                except Exception as exc:
+                    print(f'[求解异常] {exc}; 尝试保留历史有效策略')
+                    results = {}
 
                 if results:
                     print("[t] 最优策略已生成，下发 SRv6 意图：")
@@ -587,7 +661,7 @@ class LyapunovSolver:
                     skipped = 0
                     for flow_id, routes in results.items():
                         for route in routes:
-                            sid_list = self.path_to_sid_list(route['path'])
+                            sid_list = self.path_to_sid_list([route['path'][0], *route['segment_nodes']])
                             print(f"  -> 流 [{flow_id}] | 占比 {route['weight_ratio']:.0%} | 路径: {' -> '.join(route['path'])}")
                             print(f"     SID: {sid_list}")
 
@@ -605,6 +679,9 @@ class LyapunovSolver:
                         f"[t] 策略发布完成: 新增/变化 {published} 条, 未变化跳过 {skipped} 条, "
                         f"队列长度 {self.r.llen(self.queue_name)}"
                     )
+                restored = self.recover_previous_policies(G, flows, set(results))
+                if restored:
+                    print(f'[fallback] 重新发布 {restored} 条历史有效策略')
                 if once:
                     break
 
@@ -622,7 +699,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description="OpenSN Lyapunov SRv6 TE solver")
     parser.add_argument(
         "--config",
-        default="../config/controller.yaml",
+        default=str(Path(__file__).resolve().parents[1] / "config/controller.yaml"),
         help="controller YAML path",
     )
     parser.add_argument(

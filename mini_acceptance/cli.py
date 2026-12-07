@@ -159,6 +159,7 @@ def plan(direct=False,rate_kbps=1000):
     # solve_lyapunov_mcf is the project's real numerical solver. Redis client
     # construction is lazy; this calculation does not use an external service.
     solver=LyapunovSolver(config)
+    solver.sid_compression=False  # legacy mini executor installs one SID per hop
     source,dest=s['order'][0],s['order'][-1]
     identifier='mini_'+s['token'][:12]+'_'+uuid.uuid4().hex[:8]
     demand={'id':identifier,'src':source,'dst':dest,'class':'class_2_embb','demand':rate_kbps}

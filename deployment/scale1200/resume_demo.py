@@ -10,7 +10,7 @@ def run():
  cli=d.EmulatorOperator('127.0.0.1',8080,async_pool_size=2)
  nodes=cli.get_node_map();assert len(nodes)==1
  node_index=next(iter(nodes));models=cli.get_instance_map(node_index);links=cli.get_link_map(node_index)
- assert len(models)==1202 and len(links)==2372
+ assert len(models)==1202 and len(links)==d.EXPECTED_LINKS
  assert {r['Names'].split('_',1)[1] for r in rows}<={i.instance_id for i in models.values()},'Topology ownership mismatch'
  ordered=sorted(models.values(),key=lambda i:(i.type=='Satellite',int(i.extra.get('OrbitIndex','0')),int(i.extra.get('SatelliteIndex','0'))))
  d.state('demo_resuming_existing_topology',created=len(rows),running=sum(r['State']=='running' for r in rows))

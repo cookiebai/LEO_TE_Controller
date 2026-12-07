@@ -9,6 +9,8 @@ results/calibration/
 results/latest
 results/srv6-runs/
 results/srv6-latest
+results/mappings/
+results/route-topology-export/
 *.tmp
 *.swp
 deployment/output/
