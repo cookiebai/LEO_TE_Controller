@@ -28,6 +28,8 @@ CTRL = LAB / "LEO_TE_Controller"
 ARCHIVE = LAB / "16个业务源.zip"
 SOURCE_IMAGE = "leo-te-udp-probe:20261130"
 SOURCES = tuple(f"SRC{i:02}" for i in range(1, 17))
+LEGACY_BANDWIDTH_VERIFIED_RUNS = {"20261206_001808_3921362": (100.0, 1200.0)}
+EXCLUDED_RESULT_RUNS = {"20261206_193453_648145"}
 SECOND = 1_000_000_000
 
 IPV4_SETNS_WORKER = r'''
@@ -187,9 +189,10 @@ def load_trial_topology(trial_dir: Path):
     )
     grounds = sorted(
         [v for v in models.values() if v["type"] == "GroundStation"],
-        key=lambda i: i["instance_id"],
+        key=lambda i: int(i["extra"]["GroundStationIndex"]),
     )
-    assert len(sats) == 1200 and len(grounds) == 2
+    ground_instance_map = {int(g["extra"]["GroundStationIndex"]): g["instance_id"] for g in grounds}
+    assert len(sats) == 1200 and len(grounds) == 2 and sorted(ground_instance_map) == [0, 1]
     idx_to_container = {}
     for idx, s in enumerate(sats):
         idx_to_container[idx] = f"Satellite_{s['instance_id']}"
@@ -220,7 +223,7 @@ def load_trial_topology(trial_dir: Path):
             bw_mbps, delay_ms, peer_ip = ip_to_params[local_ip]
             graph.add_edge(cname, peer_name, capacity=bw_mbps, delay=delay_ms, local_iface=lid, peer_ip=peer_ip)
 
-    return idx_to_container, node_ipv4, graph, admission
+    return idx_to_container, node_ipv4, graph, admission, ground_instance_map
 
 
 def parse_16_sources(archive: Path):
@@ -257,7 +260,7 @@ def attach_16_sources(trial_dir: Path, idx_to_container, graph, access, admissio
             if tok.startswith("--slice="):
                 slice_name = tok.split("=", 1)[1]
                 break
-    cpuset = admission.get("cpu_layout", {}).get("experiment", "4-31")
+    cpuset = admission.get("cpu_layout", {}).get("experiment", "8-31")
     source_bindings = {}
     created_containers = []
 
@@ -380,7 +383,7 @@ def build_packet_plan(raw_flows, idx_to_container, node_ipv4, source_bindings, d
     return plan
 
 
-def run_udp_phase(label, plan, seconds, work_dir: Path, cpuset="4-31"):
+def run_udp_phase(label, plan, seconds, work_dir: Path, cpuset="8-31"):
     jobs = defaultdict(lambda: {"send": [], "receive": []})
     for row in plan:
         jobs[row["sender"]]["send"].append(row)
@@ -668,7 +671,7 @@ def apply_ipv4_srv6(solution):
     def install_underlay(node):
         lines = []
         if node in solution["headends"]:
-            lines.append("addr replace fd00::1/128 dev lo")
+            lines.append("addr replace fd00::1/128 dev lo nodad")
         for sid in solution["tail_addrs"].get(node, ()):
             lines.append(f"addr replace {sid}/128 dev lo")
         for sid, dev, peer_node, peer_dev in solution["hop_routes"].get(node, ()):
@@ -678,6 +681,8 @@ def apply_ipv4_srv6(solution):
             lines.append(f"route replace {sid}/128 via {peer_fe80} dev {dev}")
         if lines:
             docker_exec(node, "ip", "-6", "-batch", "-", input_text="\n".join(lines) + "\n")
+        if node in solution["headends"]:
+            docker_exec(node, "ip", "sr", "tunsrc", "set", "fd00::1")
 
     with ThreadPoolExecutor(max_workers=24) as pool:
         list(pool.map(install_underlay, all_nodes))
@@ -737,6 +742,124 @@ def clear_ipv4_srv6(solution):
     log("Cleared all IPv4-over-SRv6 policies and transit SIDs")
 
 
+def admission_link_mbps(admission, key):
+    value = admission.get(key)
+    if value is None:
+        return None
+    return float(value) * 8.0 / 1e6
+
+
+def inferred_cycle_target_mbps(cycle):
+    targets = []
+    for phase in ("baseline", "te"):
+        value = cycle.get(phase, {}).get("target_mbps")
+        if isinstance(value, (int, float)):
+            targets.append(float(value))
+    return mean(targets) if targets else None
+
+
+def result_matches_effective_config(data, load_mbps, isl_mbps=None, ground_mbps=None, run_id=None):
+    if data.get("status") != "completed":
+        return False
+    if data.get("workload") != "16-sources-6784-flows":
+        return False
+    if data.get("scale") != "60x20":
+        return False
+    if data.get("paired_load_valid") is not True:
+        return False
+    cycles = data.get("cycles")
+    if not isinstance(cycles, list) or not cycles:
+        return False
+    if int(data.get("completed_cycles", 0)) != len(cycles):
+        return False
+
+    nominal_load = int(round(float(load_mbps)))
+    explicit_load = data.get("load_mbps")
+    if explicit_load is not None:
+        if abs(float(explicit_load) - float(load_mbps)) > 1e-9:
+            return False
+    else:
+        targets = [inferred_cycle_target_mbps(c) for c in cycles]
+        if any(t is None or int(round(t)) != nominal_load for t in targets):
+            return False
+
+    legacy_bandwidth = LEGACY_BANDWIDTH_VERIFIED_RUNS.get(run_id)
+    for index, (key, expected) in enumerate((("isl_mbps", isl_mbps), ("ground_mbps", ground_mbps))):
+        actual = data.get(key)
+        if actual is not None:
+            if expected is not None and abs(float(actual) - float(expected)) > 1e-6:
+                return False
+        elif legacy_bandwidth is not None and expected is not None:
+            if abs(legacy_bandwidth[index] - float(expected)) > 1e-6:
+                return False
+        elif expected is not None:
+            return False
+    return True
+
+
+def collect_matching_runs(load_mbps, isl_mbps=None, ground_mbps=None):
+    rows = []
+    for result_path in sorted((CTRL / "results/runs").glob("*/result.json")):
+        try:
+            data = json.loads(result_path.read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        if result_path.parent.name not in EXCLUDED_RESULT_RUNS and result_matches_effective_config(data, load_mbps, isl_mbps, ground_mbps, run_id=result_path.parent.name):
+            rows.append((result_path.parent.name, result_path.resolve(), data))
+    rows.sort(key=lambda row: row[0])
+    return rows
+
+
+def write_combined_load_summary(load_mbps, admission):
+    isl_mbps = admission_link_mbps(admission, "isl_bandwidth_bps")
+    ground_mbps = admission_link_mbps(admission, "ground_bandwidth_bps")
+    runs = collect_matching_runs(load_mbps, isl_mbps, ground_mbps)
+    cycle_rows = []
+    for run_id, result_path, data in runs:
+        for cycle in sorted(data["cycles"], key=lambda row: row.get("cycle", 0)):
+            cycle_rows.append((run_id, result_path, cycle))
+
+    paired_valid = bool(runs) and all(data.get("paired_load_valid") is True for _, _, data in runs)
+    if cycle_rows:
+        imps = [float(c["improvement_percent"]) for _, _, c in cycle_rows]
+        mean_imp = mean(imps)
+        std_imp = stdev(imps) if len(imps) > 1 else 0.0
+        status = "completed" if all(data.get("status") == "completed" for _, _, data in runs) else "mixed"
+    else:
+        mean_imp = 0.0
+        std_imp = 0.0
+        status = "no_matching_completed_runs"
+
+    nominal_load = int(round(float(load_mbps)))
+    lines = [
+        "",
+        f"========== 实验结果汇总 (1200星 IPv4+OSPF + 16业务源 IPv4-over-SRv6 TE, {nominal_load} Mbps) ==========",
+        f"总状态: {status}",
+        f"累计实验次数: {len(runs)}",
+        f"累计已完成周期: {len(cycle_rows)}",
+        f"全部周期平均提升: {mean_imp:.4f}%",
+        f"全部周期提升标准差: {std_imp:.4f}%",
+        f"配对负载有效: {paired_valid}",
+        "",
+    ]
+    for index, (run_id, result_path, cycle) in enumerate(cycle_rows, 1):
+        base = cycle["baseline"]
+        te = cycle["te"]
+        lines.append(
+            f"周期 {index}: Baseline={base['received_mbps']:.3f} Mbps (loss={base['loss']*100:.2f}%) "
+            f"| TE={te['received_mbps']:.3f} Mbps (loss={te['loss']*100:.2f}%) "
+            f"| 提升={cycle['improvement_percent']:+.3f}% "
+            f"| run_id={run_id} | 原周期={cycle.get('cycle', '?')} | result.json={result_path}"
+        )
+    lines.append(
+        f"\n汇总口径: scale=60x20, workload=16-sources-6784-flows, ISL={isl_mbps:.1f} Mbps, "
+        f"Ground={ground_mbps:.1f} Mbps, 目标负载={float(load_mbps):.1f} Mbps"
+    )
+    output = CTRL / "results" / f"{nominal_load}mbps_all_summary.txt"
+    output.write_text("\n".join(lines) + "\n")
+    return output
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--trial-dir", type=Path, required=True)
@@ -750,11 +873,12 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
     log(f"本次运行目录：{out_dir}")
 
-    idx_to_container, node_ipv4, graph, admission = load_trial_topology(args.trial_dir)
+    idx_to_container, node_ipv4, graph, admission, ground_instance_map = load_trial_topology(args.trial_dir)
     raw_flows, access = parse_16_sources(ARCHIVE)
     source_bindings, dst_bindings, created_containers = attach_16_sources(
         args.trial_dir, idx_to_container, graph, access, admission,
     )
+    experiment_cpuset = admission.get("cpu_layout", {}).get("experiment", "8-31")
     plan = build_packet_plan(raw_flows, idx_to_container, node_ipv4, source_bindings, dst_bindings, args.seconds, args.load_mbps)
     log(f"Prepared 16-source workload: {len(plan)} flows, target={args.load_mbps:.1f} Mbps, {args.cycles} cycles x {args.seconds}s")
 
@@ -762,13 +886,13 @@ def main():
     cycles = []
     try:
         for cyc in range(1, args.cycles + 1):
-            base = run_udp_phase(f"baseline_{cyc}", plan, args.seconds, out_dir)
+            base = run_udp_phase(f"baseline_{cyc}", plan, args.seconds, out_dir, cpuset=experiment_cpuset)
             if solution is None:
                 solution = solve_ipv4_srv6_te(graph, plan)
                 (out_dir / "milp-plan.json").write_text(json.dumps(solution["milp"], indent=2))
             apply_ipv4_srv6(solution)
             try:
-                te = run_udp_phase(f"te_{cyc}", plan, args.seconds, out_dir)
+                te = run_udp_phase(f"te_{cyc}", plan, args.seconds, out_dir, cpuset=experiment_cpuset)
             finally:
                 clear_ipv4_srv6(solution)
             imp = (te["received_mbps"] / base["received_mbps"] - 1.0) * 100.0 if base["received_mbps"] else 0.0
@@ -789,6 +913,10 @@ def main():
         "status": "completed",
         "workload": "16-sources-6784-flows",
         "scale": admission.get("scale", "60x20"),
+        "load_mbps": float(args.load_mbps),
+        "isl_mbps": admission_link_mbps(admission, "isl_bandwidth_bps"),
+        "ground_mbps": admission_link_mbps(admission, "ground_bandwidth_bps"),
+        "ground_station_instances": ground_instance_map,
         "completed_cycles": len(cycles),
         "mean_improvement_percent": mean_imp,
         "improvement_stddev_percent": std_imp,
@@ -817,7 +945,9 @@ def main():
     lines.append(f"\n完整 JSON: {out_dir / 'result.json'}")
     summary_text = "\n".join(lines) + "\n"
     (out_dir / "summary.txt").write_text(summary_text)
+    combined_summary = write_combined_load_summary(args.load_mbps, admission)
     print(summary_text, flush=True)
+    log(f"同档位累计汇总已更新：{combined_summary}")
 
 
 if __name__ == "__main__":

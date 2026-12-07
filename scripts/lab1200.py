@@ -164,7 +164,7 @@ def snapshot(p,token,resources):
  (p/'selected-binary.json').write_text(json.dumps(dict(mode=resources.get('mode','formal'),source=str(binary),sha256=hashlib.sha256(binary.read_bytes()).hexdigest())))
  limit=resources['demo_memory_max_gib'] if demo else resources['probe_memory_max_gib'] if probe else min(80,int(resources['total_memory_gib'])-8)
  high=max(1,limit-2) if (probe or demo) else max(1,limit-8)
- quota=800 if (probe or demo) else (2800 if resources.get('unlock_pcores') else 1600)
+ quota=800 if (probe or demo) else (2400 if resources.get('unlock_pcores') else 1600)
  if not (probe or demo):
   resources=dict(resources,runtime_warn_memory_gib=FORMAL_MEMORY_WARN_GIB,runtime_stop_memory_gib=FORMAL_MEMORY_STOP_GIB,runtime_critical_memory_gib=FORMAL_MEMORY_CRITICAL_GIB)
   guard=p/'guard.py';text=guard.read_text()

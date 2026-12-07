@@ -7,7 +7,7 @@ def select_cpu_layout(model, available, *, unlock_pcores=False):
     available = set(available)
     if 'i9-13900K' in model and available == set(range(32)):
         if unlock_pcores:
-            return dict(reserved='0-3', experiment='4-31', experiment_start=4, experiment_end=32, reserved_count=4)
+            return dict(reserved='0-7', experiment='8-31', experiment_start=8, experiment_end=32, reserved_count=8)
         return dict(reserved='0-15', experiment='16-31', experiment_start=16, experiment_end=32, reserved_count=16)
     if '285K' in model and available == set(range(24)):
         return dict(reserved='0-7', experiment='8-23', experiment_start=8, experiment_end=24, reserved_count=8)

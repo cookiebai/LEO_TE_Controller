@@ -1,7 +1,10 @@
 import argparse
 import json
+import socket
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -187,6 +190,95 @@ class RuntimeRecoveryTests(unittest.TestCase):
         self.assertEqual(result["validation_rounds"], 2)
         self.assertEqual(result["srv6_ipv6_ping_ok"], 1)
         self.assertEqual(result["srv6_ipv4_ping_ok"], 1)
+
+
+class MixedProtocolTests(unittest.TestCase):
+    def test_parse_args_supports_mixed_native_protocols(self):
+        with patch.object(
+            sys,
+            "argv",
+            ["run_te_experiment.py", "--protocol", "udp-native", "--protocol", "tcp-native"],
+        ):
+            args = experiment.parse_args()
+        self.assertEqual(args.protocol, ["udp-native", "tcp-native"])
+
+    def test_parse_args_rejects_mixed_native_and_iperf(self):
+        with patch.object(
+            sys,
+            "argv",
+            ["run_te_experiment.py", "--protocol", "udp-native", "--protocol", "tcp"],
+        ):
+            with self.assertRaises(SystemExit):
+                experiment.parse_args()
+
+    def test_assign_flow_protocols_alternates_12_udp_and_12_tcp(self):
+        flows = [{"id": f"flow_{i:02d}"} for i in range(24)]
+        assigned = experiment.assign_flow_protocols(
+            flows, ["udp-native", "tcp-native"]
+        )
+        udp_ids = [fid for fid, proto in assigned.items() if proto == "udp-native"]
+        tcp_ids = [fid for fid, proto in assigned.items() if proto == "tcp-native"]
+        self.assertEqual(len(udp_ids), 12)
+        self.assertEqual(len(tcp_ids), 12)
+        self.assertEqual(assigned["flow_00"], "udp-native")
+        self.assertEqual(assigned["flow_01"], "tcp-native")
+
+    def test_tcp_only_checkpoint_skips_paired_load_validation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            args = argparse.Namespace(
+                protocol=["tcp-native"], cycles=1,
+                target_low_percent=17, target_high_percent=23,
+                max_improvement_stddev_percent=3.0,
+                max_phase_cv_percent=5.0,
+                max_paired_sent_difference_percent=1.0,
+                result=Path(directory) / "result.json",
+            )
+            cycle = {
+                "improvement_percent": 20.0,
+                "baseline": {"total_cv": 0.01},
+                "te": {"total_cv": 0.01},
+            }
+            result = experiment.write_checkpoint(args, {}, [cycle], complete=True)
+            self.assertTrue(result["paired_load_valid"])
+            self.assertTrue(result["target_met"])
+
+    def test_tcp_probe_loopback_transfers_and_writes_json(self):
+        probe_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        probe_sock.bind(("127.0.0.1", 0))
+        port = probe_sock.getsockname()[1]
+        probe_sock.close()
+
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            start_file = tmp / "phase.start"
+            server_out = tmp / "server.json"
+            client_out = tmp / "client.json"
+
+            server_args = argparse.Namespace(
+                transport="tcp", port=port, start_at=None,
+                start_file=str(start_file), duration=2, output=str(server_out),
+            )
+            client_args = argparse.Namespace(
+                transport="tcp", destination="127.0.0.1", port=port,
+                source_port=0, rate_kbps=800, payload_bytes=1000,
+                start_at=None, start_file=str(start_file), duration=2,
+                output=str(client_out),
+            )
+
+            server_thread = threading.Thread(target=probe.run_server, args=(server_args,))
+            client_thread = threading.Thread(target=probe.run_client, args=(client_args,))
+            server_thread.start()
+            client_thread.start()
+            time.sleep(0.1)
+            start_file.write_text(f"{time.time() + 0.2:.6f}")
+            server_thread.join(timeout=10)
+            client_thread.join(timeout=10)
+
+            server_data = json.loads(server_out.read_text())
+            client_data = json.loads(client_out.read_text())
+            self.assertEqual(len(server_data["intervals_mbps"]), 2)
+            self.assertGreater(server_data["total_bytes"], 0)
+            self.assertGreater(client_data["sent_packets"], 0)
 
 
 if __name__ == "__main__":
