@@ -23,6 +23,8 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 STATE_DIR = Path('/run/leo-te/queue-db')
 PORT = 6380
+DATA_ACL = ('~leo:queue:*', '~leo:throughput:*', '+ping', '+get', '+mget', '+set',
+            '+scan', '+type', '+dbsize', '+rpush', '+ltrim', '+lrange', '+time')
 
 
 def state_path(directory=STATE_DIR):
@@ -60,8 +62,10 @@ def automatic_bind():
     return identities.pop()
 
 
-def make_url(address, port, password):
+def make_url(address, port, password=None):
     host = f'[{address}]' if ':' in address else address
+    if not password:
+        return f'redis://{host}:{port}/0'
     return f'redis://leo-queue:{quote(password,safe="")}@{host}:{port}/0'
 
 
@@ -82,6 +86,16 @@ def running_id(state):
 
 def owned_running(state):
     return bool(state and state.get('run_id') and running_id(state) == state['run_id'])
+
+
+def enable_throughput_access(state):
+    """Upgrade only our authenticated, owned instance; retain existing data."""
+    client = admin_client(state)
+    try:
+        client.execute_command('ACL', 'SETUSER', 'leo-queue' if state.get('queue_password') else 'default', *DATA_ACL)
+        client.execute_command('ACL', 'SAVE')
+    finally:
+        client.close()
 
 
 def port_open(address, port):
@@ -113,13 +127,14 @@ def start(directory, bind=None, port=None, queue_password=None):
     directory.chmod(0o700)
     old = load_state(directory)
     port = port if port is not None else (old or {}).get('port', PORT)
-    if queue_password is not None and not re.fullmatch(r'[A-Za-z0-9_-]{16,128}', queue_password):
+    if queue_password and not re.fullmatch(r'[A-Za-z0-9_-]{16,128}', queue_password):
         raise ValueError('Shared queue password must contain 16–128 URL-safe characters')
     if owned_running(old):
         if (bind and str(ipaddress.ip_address(bind)) != old['bind']) or port != old['port']:
             raise ValueError('Queue DB is already running with another address; stop it before changing configuration')
-        if queue_password is not None and queue_password != old['queue_password']:
+        if queue_password is not None and (queue_password or None) != old.get('queue_password'):
             raise ValueError('Queue DB is already running with a different password; use the existing queue credentials')
+        enable_throughput_access(old)
         return old
     address = ipaddress.ip_address(bind or (old or {}).get('bind') or automatic_bind())
     if address.is_unspecified or address.is_multicast or address.is_link_local:
@@ -130,13 +145,13 @@ def start(directory, bind=None, port=None, queue_password=None):
     if any(port_open(a, port) for a in {'127.0.0.1', address}):
         raise RuntimeError(f'Port {port} is already in use; existing service left untouched')
     admin = (old or {}).get('admin_password') or secrets.token_urlsafe(32)
-    password = queue_password or (old or {}).get('queue_password') or secrets.token_urlsafe(24)
+    password = (queue_password or None) if queue_password is not None else (old or {}).get('queue_password')
     state = dict(bind=address, port=port, admin_password=admin, queue_password=password,
                  url=make_url(address,port,password), local_url=make_url('127.0.0.1',port,password))
     acl = directory/'users.acl'
-    private_write(acl, 'user default off\n'
-                  f'user leo-admin on >{admin} ~* +@all\n'
-                  f'user leo-queue on >{password} ~leo:queue:* +ping +get +mget +set +scan +type +dbsize\n')
+    data_rule = (f'user default off\nuser leo-queue on >{password} {" ".join(DATA_ACL)}\n'
+                 if password else f'user default reset on nopass {" ".join(DATA_ACL)}\n')
+    private_write(acl, data_rule + f'user leo-admin on >{admin} ~* +@all\n')
     config = directory/'redis.conf'
     addresses = '127.0.0.1' + (' '+address if address != '127.0.0.1' else '')
     # Data are expiring snapshots; no disk persistence or interference with task-3's Redis.
@@ -172,6 +187,7 @@ def status(directory):
         return {'ready':False,'port':(state or {}).get('port',PORT)}
     client=redis.Redis.from_url(state['local_url'],decode_responses=True,socket_timeout=3,socket_connect_timeout=2)
     return dict(ready=client.ping(),bind=state['bind'],port=state['port'],
+                authentication='password' if state.get('queue_password') else 'none',
                 current_nodes=sum(1 for _ in client.scan_iter('leo:queue:*')))
 
 

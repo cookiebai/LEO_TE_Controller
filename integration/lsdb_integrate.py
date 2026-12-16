@@ -12,8 +12,8 @@ from pathlib import Path
 COMMAND = ['vtysh', '-c', 'show isis database detail json']
 
 
-def read_lsdb():
-    result = subprocess.run(COMMAND, capture_output=True, text=True, timeout=20, check=True)
+def read_lsdb(timeout=20):
+    result = subprocess.run(COMMAND, capture_output=True, text=True, timeout=timeout, check=True)
     return json.loads(result.stdout)
 
 

@@ -9,11 +9,14 @@ RUN mkdir -p /queue-redis/bin /queue-redis/lib && \
 FROM frr-srv6-node:leo-python-20261202
 ENV PYTHONPATH=/LEO_TE_Controller PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY config/controller.yaml config/controller_integrate.yaml /LEO_TE_Controller/config/
-COPY integration/__init__.py integration/lsdb_integrate.py integration/queue_agent_integrate.py integration/queue_db_integrate.py integration/topo_sniffer_integrate.py integration/telemetry_dky_integrate.py integration/lyapunov_solver_integrate.py integration/sr_policy_sender_integrate.py integration/workflow_integrate.py /LEO_TE_Controller/integration/
+COPY integration/__init__.py integration/lsdb_integrate.py integration/queue_agent_integrate.py integration/queue_db_integrate.py integration/throughput_store_integrate.py integration/topo_sniffer_integrate.py integration/telemetry_dky_integrate.py integration/lyapunov_solver_integrate.py integration/sr_policy_sender_integrate.py integration/workflow_integrate.py /LEO_TE_Controller/integration/
 COPY --from=queue-redis-runtime /queue-redis/ /LEO_TE_Controller/vendor/redis/
 COPY python_te_solver/lyapunov_solver.py python_te_solver/sid_compression.py /LEO_TE_Controller/python_te_solver/
-COPY requirements.txt README_CONTAINER_INTEGRATE.md README_WORKFLOW_INTEGRATE.md run_integrate.sh /LEO_TE_Controller/
-COPY integration/README_QUEUE_INTEGRATE.md integration/README_SOLVER_INTEGRATE.md integration/README_POLICY_INTEGRATE.md /LEO_TE_Controller/integration/
+COPY throughput/ /LEO_TE_Controller/throughput/
+COPY integration/benchmark_workflow_integrate.py integration/benchmark_prepare_integrate.py integration/manual_integrate.py integration/policy_apply_integrate.py integration/policy_transport_integrate.py integration/network_fallback_integrate.py integration/feeder_lsdb_integrate.py /LEO_TE_Controller/integration/
+COPY 联调/demands.json /demands.json
+COPY requirements.txt README_DATABASE_INTEGRATE.md README_CONTAINER_INTEGRATE.md README_WORKFLOW_INTEGRATE.md README_BENCHMARK_INTEGRATE.md README_MANUAL_INTEGRATE.md run_integrate.sh /LEO_TE_Controller/
+COPY integration/README_QUEUE_INTEGRATE.md integration/README_SOLVER_INTEGRATE.md integration/README_POLICY_INTEGRATE.md integration/README_THROUGHPUT_REDIS.md /LEO_TE_Controller/integration/
 RUN chmod +x /LEO_TE_Controller/run_integrate.sh && mkdir -p /run/leo-te /path.cmd && \
     LD_LIBRARY_PATH=/LEO_TE_Controller/vendor/redis/lib /LEO_TE_Controller/vendor/redis/bin/leo-queue-redis --version
 LABEL org.leo-te.release="20261204-queue-db" org.leo-te.role="frr-python-integration-preview"

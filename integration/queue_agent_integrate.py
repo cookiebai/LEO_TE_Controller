@@ -75,9 +75,12 @@ def neighbor_ports(topology, neighbor_text, area='SRv6', level=1, issues=None):
 def discover():
     issues = []
     cfg = Path('/cfg.sh')
-    name = json.loads(cfg.read_text()).get('name') if cfg.is_file() else None
-    if name and not re.fullmatch(r'L\d{4}', name):
-        raise ValueError('Invalid local /cfg.sh node name')
+    try:
+        name = json.loads(cfg.read_text()).get('name') if cfg.is_file() else None
+    except (OSError,ValueError,AttributeError,TypeError):
+        name=None;issues.append('Invalid local cfg.sh; using observed loopback identity')
+    if name and not re.fullmatch(r'L\d{4}', str(name)):
+        name=None;issues.append('Invalid local cfg.sh node name; using observed loopback identity')
     identities = set()
     try:
         addresses = json_command('ip', '-j', '-6', 'addr', 'show', 'dev', 'lo')

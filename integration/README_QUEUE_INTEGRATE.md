@@ -13,7 +13,7 @@ sh run_integrate.sh db status
 sh run_integrate.sh db url
 ```
 
-默认识别本节点FRR IPv6 loopback并监听6380端口，同时监听本地127.0.0.1。若平台使用管理网IP，可执行 `sh run_integrate.sh db start --bind <本节点可达IP>`。课题三的6379端口不受影响。`db url` 输出供所有节点使用的连接地址（含自动生成的队列访问凭据），通过平台批量执行功能传给其他节点，不要公开该凭据。
+默认识别本节点FRR IPv6 loopback并监听6380端口，同时监听本地127.0.0.1。若平台使用管理网IP，可执行 `sh run_integrate.sh db start --bind <本节点可达IP>`。课题三的6379端口不受影响。`db url` 输出供所有节点使用的连接地址，默认免密码（仅隔离联调网络使用）；如设置 `TE_QUEUE_DB_PASSWORD` 则使用对应认证。通过平台将连接地址传给其他节点。
 
 服务只在显式执行 `db start` 的节点启动，重复启动沿用原地址及凭据。队列快照自动过期，不需要磁盘持久化。`db status` 显示当前上报节点数；`sh run_integrate.sh db stop` 只停止本程序启动的Redis。
 

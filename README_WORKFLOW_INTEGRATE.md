@@ -4,26 +4,20 @@
 
 ## 执行
 
-先生成一次本次联调的共享队列数据库凭据：
+默认免密码（仅限隔离联调网络），在所有节点批量执行：
 
 ```bash
-python3 -c 'import secrets; print(secrets.token_urlsafe(24))'
+sh /LEO_TE_Controller/run_integrate.sh workflow --controller L0305 --smoke-test
 ```
 
-复制输出，在平台上对所有节点批量执行同一条命令（以L0305为控制节点）：
-
-```bash
-TE_QUEUE_DB_PASSWORD='粘贴上一步生成的完整字符串' sh /LEO_TE_Controller/run_integrate.sh workflow --controller L0305 --smoke-test
-```
-
-也可使用 `--controller fc00:3:5::1` 或实际控制节点的管理网IP。所有节点使用相同凭据；已经手动启动Redis时，使用其现有队列密码，不重新生成密码。工程被移动时，使用实际目录下的 `run_integrate.sh`。
+如需认证，所有节点使用相同的 `TE_QUEUE_DB_PASSWORD`（16–128位 URL 安全字符）；已有认证数据库必须使用原密码。可使用控制节点实际可达IP。工程被移动时，使用实际目录的 `run_integrate.sh`。完整吞吐量测试请使用 [两阶段流程](README_BENCHMARK_INTEGRATE.md)。
 
 流程包括：独立Redis启动、所有节点队列配置和持续采集、等待上报、数据融合、生成测试需求、求解、策略文件输出。默认等待45秒，依据LSDB当前节点数检查上报，不固定要求66个节点；超时后使用已取得的数据继续计算。可用 `--wait-seconds 90` 调整等待时间。平台应并行分发命令；若平台逐节点串行执行，待全部节点启动采集后在控制节点重复执行同一命令即可。重复执行复用已启动的数据库和同地址采集器。
 
 正式业务需求文件已经准备好时，替换 `--smoke-test`：
 
 ```bash
-TE_QUEUE_DB_PASSWORD='同一个共享凭据' sh /LEO_TE_Controller/run_integrate.sh workflow --controller L0305 --demands-file /run/leo-te/demands.json
+sh /LEO_TE_Controller/run_integrate.sh workflow --controller L0305 --demands-file /run/leo-te/demands.json
 ```
 
 业务需求文件只需位于控制节点。正式吞吐量对比须先完成相同队列配置下的Baseline测量；当前流程不自动打流、测吞吐量或执行实际SRv6安装。

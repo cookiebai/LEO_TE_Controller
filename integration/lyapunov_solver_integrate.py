@@ -19,6 +19,7 @@ if not __package__:
     sys.path.insert(0, str(ROOT))
 
 from integration.lsdb_integrate import parse_lsdb, read_lsdb, write_json
+from integration.feeder_lsdb_integrate import add_feeder_arguments, feeder_config, read_feeder_topology, unicast_ipv6
 from integration.topo_sniffer_integrate import reconstruct_topology, compare_and_select
 from integration.telemetry_dky_integrate import read_lists, merge_rows
 from integration.queue_db_integrate import local_queue_url
@@ -260,16 +261,29 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--config', type=Path, default=ROOT/'config/controller_integrate.yaml')
     p.add_argument('--lsdb-file', help='Optional original FRR JSON snapshot for offline tests')
+    p.add_argument('--feeder-controller', help='Local ground controller IPv6 address for feeder LSDB reads')
+    add_feeder_arguments(p)
     p.add_argument('--telemetry-file', help='Optional normalized link metrics JSON')
     p.add_argument('--queues-file', help='Optional JSON object keyed by node ID')
     p.add_argument('--demands-file', help='Optional demand JSON list; default is the configured empty list')
     p.add_argument('--output', type=Path, default=Path('/run/leo-te/plan.json'))
     args = p.parse_args()
+    try:
+        feeder = feeder_config(args)
+        if feeder and not args.feeder_controller:
+            raise ValueError('Feeder LSDB requires --feeder-controller')
+        controller = unicast_ipv6(args.feeder_controller) if args.feeder_controller else None
+    except ValueError as exc:
+        p.error(str(exc))
     cfg = yaml.safe_load(args.config.read_text())
     primary_warnings = []
+    feeder_audit = {}
     try:
-        raw = read_json_file(args.lsdb_file) if args.lsdb_file else read_lsdb()
-        primary = parse_lsdb(raw, **cfg['topology'])
+        if feeder and not args.lsdb_file:
+            primary = read_feeder_topology(controller, feeder, cfg['topology'], feeder_audit)
+        else:
+            raw = read_json_file(args.lsdb_file) if args.lsdb_file else read_lsdb()
+            primary = parse_lsdb(raw, **cfg['topology'])
     except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as exc:
         primary = None
         primary_warnings.append(f'FRR LSDB unavailable: {exc}')
@@ -280,6 +294,8 @@ def main():
                                            os.getenv('TE_QUEUE_REDIS_URL') or cfg['queue']['redis_url'] or local_queue_url(), all_nodes=True)
     independent = reconstruct_topology(queues, cfg['queue']['max_age_seconds'])
     topology, verification = compare_and_select(primary, independent)
+    if feeder_audit:
+        verification['feeder_lsdb'] = feeder_audit
     if args.telemetry_file:
         telemetry, warnings = read_optional_file(args.telemetry_file, dict, {}, 'Telemetry file')
     else:

@@ -19,6 +19,9 @@ if not __package__:
     sys.path.insert(0, str(ROOT))
 
 from integration.lsdb_integrate import parse_lsdb, read_lsdb, write_json
+from integration.feeder_lsdb_integrate import (
+    add_feeder_arguments, feeder_config, read_feeder_topology, solver_arguments, unicast_ipv6,
+)
 from integration.queue_db_integrate import start, make_url, STATE_DIR, PORT
 
 RUNTIME = Path('/run/leo-te')
@@ -86,14 +89,17 @@ def launch_monitor(runtime, url, env):
     return process.pid
 
 
-def wait_for_reports(url, cfg, lsdb_file, timeout):
+def wait_for_reports(url, cfg, lsdb_file, timeout, *, ground_address=None, feeder=None):
     # Import the numerical solver dependencies only in the controller process.
     from integration.lyapunov_solver_integrate import get_queues, fresh
     deadline=time.monotonic()+timeout
     primary={'nodes':[], 'links':[]}
     try:
-        raw=json.loads(Path(lsdb_file).read_text()) if lsdb_file else read_lsdb()
-        primary=parse_lsdb(raw,**cfg['topology'])
+        if ground_address and feeder and not lsdb_file:
+            primary = read_feeder_topology(ground_address, feeder, cfg['topology'], {})
+        elif lsdb_file or not ground_address:
+            raw=json.loads(Path(lsdb_file).read_text()) if lsdb_file else read_lsdb()
+            primary=parse_lsdb(raw,**cfg['topology'])
     except (OSError,ValueError,TypeError,KeyError,AttributeError,subprocess.SubprocessError):
         pass
     expected={node['id'] for node in primary['nodes']}
@@ -129,13 +135,22 @@ def main():
     mode.add_argument('--smoke-test',action='store_true',help='Use one test demand from the observed topology')
     mode.add_argument('--demands-file',type=Path,help='Real business demand file on the controller')
     p.add_argument('--lsdb-file',type=Path,help='Explicit LSDB snapshot for offline tests')
+    p.add_argument('--ground',action='store_true',help='Run the controller on a ground station')
+    add_feeder_arguments(p)
     a=p.parse_args()
     if not 1<=a.port<=65535 or not 0<=a.wait_seconds<=600:
         p.error('Invalid port or wait duration')
     password=os.getenv('TE_QUEUE_DB_PASSWORD','')
-    if not re.fullmatch(r'[A-Za-z0-9_-]{16,128}',password):
-        p.error('Set the same TE_QUEUE_DB_PASSWORD (16–128 URL-safe characters) on every node')
+    if password and not re.fullmatch(r'[A-Za-z0-9_-]{16,128}',password):
+        p.error('If set, use the same TE_QUEUE_DB_PASSWORD (16–128 URL-safe characters) on every node')
     address=controller_address(a.controller)
+    try:
+        feeder = feeder_config(a)
+        ground = a.ground or bool(feeder)
+        if ground:
+            address = unicast_ipv6(address)
+    except ValueError as exc:
+        p.error(str(exc))
     RUNTIME.mkdir(parents=True,exist_ok=True)
     report={'status':'STARTING','controller':address,'started_at':time.time()}
     with (RUNTIME/'workflow.lock').open('a') as lock:
@@ -145,6 +160,8 @@ def main():
             p.error('A workflow is already running on this node')
         try:
             is_controller=address in local_addresses()
+            if ground and not is_controller:
+                raise ValueError('Ground and feeder arguments belong on the controller')
             report['role']='controller' if is_controller else 'queue-worker'
             env=os.environ.copy()
             url=make_url(address,a.port,password)
@@ -152,20 +169,22 @@ def main():
                 state=start(STATE_DIR,address,a.port,password)
                 url=state['local_url']
             # Configuration failures are reported, not allowed to block other nodes.
-            try:
-                report['queue_config_exit']=run_module('queue_agent_integrate',['configure'],env,timeout=90)
-            except subprocess.SubprocessError as exc:
-                report['queue_config_error']=type(exc).__name__
-            report['monitor_pid']=launch_monitor(RUNTIME,url,env)
+            if not ground:
+                try:
+                    report['queue_config_exit']=run_module('queue_agent_integrate',['configure'],env,timeout=90)
+                except subprocess.SubprocessError as exc:
+                    report['queue_config_error']=type(exc).__name__
+                report['monitor_pid']=launch_monitor(RUNTIME,url,env)
             report['status']='WORKER_STARTED'
             if is_controller:
                 cfg=yaml.safe_load((ROOT/'config/controller_integrate.yaml').read_text())
-                report.update(wait_for_reports(url,cfg,a.lsdb_file,a.wait_seconds))
+                report.update(wait_for_reports(url,cfg,a.lsdb_file,a.wait_seconds,
+                                               ground_address=address if ground else None,feeder=feeder))
                 env['TE_QUEUE_REDIS_URL']=url
                 if not (env.get('TE_METRICS_REDIS_URL') or env.get('TE_METRICS_REDIS_URLS') or
                         cfg['telemetry'].get('redis_url') or cfg['telemetry'].get('redis_urls')):
                     env['TE_METRICS_REDIS_URL']='redis://127.0.0.1:6379/0'
-                solver_args=['--lsdb-file',a.lsdb_file] if a.lsdb_file else []
+                solver_args=solver_arguments(a.lsdb_file,address,feeder)
                 if a.smoke_test:
                     initial=RUNTIME/'workflow-input.json'
                     empty=RUNTIME/'workflow-empty-demands.json';write_json(empty,[])

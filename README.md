@@ -2,9 +2,14 @@
 
 面向低轨卫星网络的 SRv6 流量工程控制器。使用实际拓扑、链路容量、时延和队列数据，调用 Lyapunov 单路径求解器，输出路径并核对原生执行器回执及内核 SID。
 
-## 最新联调代码（2026-12-03）
+## 现场联调分支 `integration-20261207`
 
-[容器内目录、独立模块及执行命令](README_CONTAINER_INTEGRATE.md)。`run_integrate.sh` 支持工程整体迁移；联调求解器不限制物理跳数，完整路径交给课题一执行。课题内部限制压缩后的SID数量（最多16个），不限制物理跳数。Redis实际接口、打流与吞吐量模块待整合。
+- [逐步操作与本机 66 星模拟](README_MANUAL_INTEGRATE.md)涵盖卫星控制、地面站动态读取 LSDB、队列采集、持续打流、求解、策略下发和复测。
+- [数据库对接](README_DATABASE_INTEGRATE.md)说明课题三时延和丢包率、课题四队列及吞吐量记录的来源。[两阶段批量执行](README_BENCHMARK_INTEGRATE.md)适用于平台依次启动节点的场景。
+- [本机启动脚本](联调/start_lab66.py)默认读取同目录的 `课题一/configure_node66.py`。使用镜像内置建网功能时运行 `python3 联调/start_lab66.py --network-setup task4 --plan` 预览。离线镜像和课题一原始脚本单独交付。打包时将[业务配置](联调/demands.json)放到镜像的 `/demands.json`。
+- 策略默认通过 TCP 发给课题一。使用 `--policy-owner task4` 时由源卫星安装。运行 `manual publish` 后无需执行旧的宿主机策略回放脚本。
+
+课题内部 IPv6 与 IS-IS 实验见 [控制器 main 分支](https://github.com/cookiebai/LEO_TE_Controller/tree/main) 和 [OpenSN main 分支](https://github.com/cookiebai/workspace/tree/main)。以下保留原工程的历史实验说明。
 
 ## 1200节点专用流程
 
