@@ -56,7 +56,16 @@ def controller_endpoint(plan):
     node = plan['controller_node']
     if node is None:
         address = unicast_ipv6(plan['controller_address'])
-        return address, address
+        # Older plans use the controller address as the sender identity.
+        if 'controller_sender' not in plan:
+            return address, address
+        sender = plan['controller_sender']
+        if not isinstance(sender, str):
+            raise ValueError('Invalid ground controller sender identity')
+        sender = sender.strip()
+        if not re.fullmatch(r'[A-Za-z0-9_.-]{1,96}', sender) or re.fullmatch(r'L\d{4}', sender):
+            raise ValueError('Invalid ground controller sender identity')
+        return sender, address
     return node, addr_for(node, plan['nodes'])
 
 
@@ -69,30 +78,92 @@ def local_address(node):
     return addresses.pop()
 
 
+def normalize_state(value):
+    s=dict(value)
+    s.setdefault('routes',{})
+    entries=s.get('rules')
+    if not isinstance(entries,list):
+        entries=[]
+    # Versions before independent-endpoint support stored one broad rule as
+    # rule=true.  Preserve exactly that ownership shape when cleaning it up.
+    if s.pop('rule',False) and not entries:
+        entries.append({'from':s.get('address')})
+    normalized=[]
+    for entry in entries:
+        if isinstance(entry,dict) and entry.get('from'):
+            normalized.append({'from':entry['from'],**({'to':entry['to']} if entry.get('to') else {})})
+    s['rules']=normalized
+    return s
+
+
 def state_for(node,address):
     if STATE.exists():
-        s=json.loads(STATE.read_text())
+        s=normalize_state(json.loads(STATE.read_text()))
         if s.get('node')!=node or s.get('address')!=address:
             raise ValueError('Previous local policy owner does not match the node')
         return s
-    return {'node':node,'address':address,'routes':{},'rule':False}
+    return {'node':node,'address':address,'routes':{},'rules':[]}
 
 
 def route_destination(row):
     net=ipaddress.IPv6Network(row['dst'],strict=False)
-    if net.prefixlen!=128:raise ValueError('Only owned /128 policy routes are allowed')
-    return str(net.network_address)
+    if net.prefixlen<32:
+        raise ValueError('Only owned narrow policy routes are allowed')
+    return str(net.network_address) if net.prefixlen==128 else str(net)
+
+
+def route_spec(destination):
+    return destination if '/' in destination else destination+'/128'
+
+
+def rule_matches(row,entry):
+    if str(row.get('priority'))!=PREF or str(row.get('table'))!=TABLE:
+        return False
+    if row.get('src','').split('/')[0]!=entry['from']:
+        return False
+    expected=entry.get('to')
+    actual=row.get('dst')
+    if expected:
+        return actual and actual.split('/')[0]==expected
+    return actual in (None,'','all')
 
 
 def owned_rule(row,address):
-    return (str(row.get('priority'))==PREF and str(row.get('table'))==TABLE and
-            row.get('src','').split('/')[0]==address)
+    return rule_matches(row,{'from':address})
+
+
+def rule_args(entry):
+    args=['-6','rule']
+    return args
+
+
+def add_rule(entry):
+    args=['-6','rule','add','pref',PREF,'from',entry['from']+'/128']
+    if entry.get('to'):
+        args+=['to',entry['to']+'/128']
+    args+=['lookup',TABLE]
+    ip(*args)
+
+
+def delete_rule(entry):
+    args=['-6','rule','del','pref',PREF,'from',entry['from']+'/128']
+    if entry.get('to'):
+        args+=['to',entry['to']+'/128']
+    args+=['lookup',TABLE]
+    ip(*args)
+
+
+def remember_rule(s,entry):
+    if entry not in s['rules']:
+        s['rules'].append(entry)
+        write_json(STATE,s)
 
 
 def assert_owned(s):
+    entries=s.get('rules',[])
     for row in rules():
         if str(row.get('priority'))==PREF or str(row.get('table'))==TABLE:
-            if not s['rule'] or not owned_rule(row,s['address']):
+            if not any(rule_matches(row,entry) for entry in entries):
                 raise ValueError('Policy table/rule reserved by another program; untouched')
     all_routes=table_routes()
     # iproute2 versions can display an unexpected textual protocol alias for
@@ -106,11 +177,13 @@ def clear_owned_routes(node):
     address = local_address(node)
     state = state_for(node, address)
     assert_owned(state)
-    if state['rule'] and any(owned_rule(rule, address) for rule in rules()):
-        ip('-6', 'rule', 'del', 'pref', PREF, 'from', address + '/128', 'lookup', TABLE)
+    current=list(rules())
+    for entry in state.get('rules',[]):
+        if any(rule_matches(rule,entry) for rule in current):
+            delete_rule(entry)
     for row in table_routes():
         dst = route_destination(row)
-        ip('-6', 'route', 'del', dst + '/128', 'table', TABLE, 'proto', PROTO, 'metric', METRIC)
+        ip('-6', 'route', 'del', route_spec(dst), 'table', TABLE, 'proto', PROTO, 'metric', METRIC)
     STATE.unlink(missing_ok=True)
 
 
@@ -180,8 +253,78 @@ def read_exports(calculation,export,traffic_plan):
     return policies,details
 
 
+def endpoint_address_value(value, field):
+    try:
+        address=ipaddress.IPv6Address(str(value))
+    except ValueError as exc:
+        raise ValueError(f'Invalid {field}') from exc
+    if address.is_multicast or address.is_unspecified or address.is_loopback or address.is_link_local:
+        raise ValueError(f'Invalid {field}')
+    return str(address)
+
+
+def demand_for_policy(policy,traffic_plan):
+    flow=policy['biz_id'].removeprefix('leo_te_')
+    for demand in traffic_plan['demands']:
+        if demand['id']==flow:
+            return demand
+    raise ValueError('Policy does not match a current business')
+
+
+def demand_endpoint_addresses(demand,traffic_plan):
+    src,dst=demand['src'],demand['dst']
+    tx_node=str(demand.get('tx_node') or src)
+    rx_node=str(demand.get('rx_node') or dst)
+    tx_ip=demand.get('tx_ip')
+    rx_ip=demand.get('rx_ip')
+    if tx_ip:
+        tx_ip=endpoint_address_value(tx_ip,'tx_ip')
+    elif tx_node==src or tx_node in traffic_plan['nodes']:
+        tx_ip=addr_for(tx_node,traffic_plan['nodes'])
+    else:
+        raise ValueError('Independent tx endpoint requires tx_ip')
+    if rx_ip:
+        rx_ip=endpoint_address_value(rx_ip,'rx_ip')
+    elif rx_node==dst or rx_node in traffic_plan['nodes']:
+        rx_ip=addr_for(rx_node,traffic_plan['nodes'])
+    else:
+        raise ValueError('Independent rx endpoint requires rx_ip')
+    return tx_node,rx_node,tx_ip,rx_ip
+
+
+def demand_route_destination(demand,rx_ip):
+    if demand.get('policy_prefix'):
+        network=ipaddress.IPv6Network(str(demand['policy_prefix']),strict=False)
+        if network.prefixlen<32:
+            raise ValueError('policy_prefix must be /32 or narrower')
+    else:
+        network=ipaddress.IPv6Network(rx_ip+'/128')
+    key=str(network.network_address) if network.prefixlen==128 else str(network)
+    return key,route_spec(key)
+
+
+def policy_rule_entry(demand,source_address,tx_node,tx_ip,rx_ip):
+    # Legacy satellite-direct demands intentionally retain the original broad
+    # source-loopback rule.  Independent TX endpoints get flow-specific rules
+    # so unrelated traffic on the source satellite is not captured.
+    if tx_node==demand['src'] and tx_ip==source_address:
+        return {'from':source_address}
+    return {'from':tx_ip,'to':rx_ip}
+
+
+def segment_endpoint_nodes(segment_nodes,dst,independent_rx):
+    if independent_rx:
+        # The final data-plane destination is behind dst rather than dst's own
+        # loopback.  Keep the dst satellite as an explicit steering endpoint;
+        # the original rx_ip remains the final inner/inline destination.
+        return list(segment_nodes)
+    # Legacy behavior: Linux inline SRv6 appends the original destination
+    # satellite loopback, so only the preceding endpoints are explicit.
+    return list(segment_nodes[:-1])
+
+
 def apply_local(node,bundle,traffic_plan,deadline=None):
-    """Only install routes for this node's own source loopback and demands."""
+    """Only install routes for this node's own source policies and demands."""
     ack={'node':node,'run_id':bundle.get('run_id'),'batch':bundle['batch'],'installed':[],'failed':[]}
     policies=bundle['policies']
     try:
@@ -194,48 +337,55 @@ def apply_local(node,bundle,traffic_plan,deadline=None):
         prepared=json.loads((RUNTIME/'policy-prepared.json').read_text())
         if not prepared.get('ready') or prepared.get('node')!=node:
             raise ValueError('Local SRv6 preparation incomplete')
+        expected_encap={}
         for policy in policies:
             try:
                 if deadline is not None and time.monotonic()>=deadline:raise ValueError('Policy installation window expired')
                 src,dst,via=validate_policy(policy,traffic_plan)
                 if src!=node:raise ValueError('Not a local source policy')
-                dst_address=addr_for(dst,traffic_plan['nodes'])
+                demand=demand_for_policy(policy,traffic_plan)
+                tx_node,rx_node,tx_ip,rx_ip=demand_endpoint_addresses(demand,traffic_plan)
+                destination_key,destination_spec=demand_route_destination(demand,rx_ip)
                 first=addr_for(via[0],traffic_plan['nodes'])
                 route=json.loads(ip('-j','-6','route','get',first))[0]
                 dev=route.get('dev');gw=route.get('gateway')
                 if dev not in local_config() or not gw:
                     raise ValueError('No reachable business-interface next hop')
                 ipaddress.IPv6Address(gw)
-                # Use the observed loopbacks as segments. Inline appends the
-                # original destination; exclude it from intermediates.
                 segment_nodes=bundle.get('segments',{}).get(policy['biz_id'],via)
                 if not isinstance(segment_nodes,list) or not segment_nodes or segment_nodes[-1]!=dst:
                     raise ValueError('Invalid segment list')
                 indices=[via.index(v) for v in segment_nodes]
                 if indices!=sorted(set(indices)):
                     raise ValueError('Segment list is not an ordered path subsequence')
-                segments=[addr_for(v,traffic_plan['nodes']) for v in segment_nodes[:-1]]
-                args=['-6','route','replace',dst_address+'/128','table',TABLE,'proto',PROTO]
+                independent_rx=(rx_node!=dst or rx_ip!=addr_for(dst,traffic_plan['nodes']))
+                endpoint_nodes=segment_endpoint_nodes(segment_nodes,dst,independent_rx)
+                segments=[addr_for(v,traffic_plan['nodes']) for v in endpoint_nodes]
+                args=['-6','route','replace',destination_spec,'table',TABLE,'proto',PROTO]
                 if segments:args+=['encap','seg6','mode','inline','segs',','.join(segments)]
                 args+=['via',gw,'dev',dev,'metric',METRIC,'mtu','1280']
-                s['routes'][dst_address]=policy['biz_id'];write_json(STATE,s)
+                s['routes'][destination_key]=policy['biz_id'];write_json(STATE,s)
                 ip(*args)
+                entry=policy_rule_entry(demand,address,tx_node,tx_ip,rx_ip)
+                if not any(rule_matches(r,entry) for r in rules()):
+                    remember_rule(s,entry)
+                    add_rule(entry)
+                else:
+                    remember_rule(s,entry)
+                expected_encap[policy['biz_id']]=bool(segments)
                 ack['installed'].append(policy['biz_id'])
             except ERRORS as exc:
                 ack['failed'].append({'biz_id':policy.get('biz_id'),'error':str(exc)})
-        if ack['installed'] and not any(owned_rule(r,address) for r in rules()):
-            s['rule']=True;write_json(STATE,s)
-            ip('-6','rule','add','pref',PREF,'from',address+'/128','lookup',TABLE)
         # Verify the selected local route, not end-to-end path traversal.
         for policy in policies:
             if policy.get('biz_id') not in ack['installed']:continue
             try:
-                dst_address=addr_for(policy['dst'],traffic_plan['nodes'])
-                r=json.loads(ip('-j','-6','route','get',dst_address,'from',address))[0]
+                demand=demand_for_policy(policy,traffic_plan)
+                _,_,tx_ip,rx_ip=demand_endpoint_addresses(demand,traffic_plan)
+                r=json.loads(ip('-j','-6','route','get',rx_ip,'from',tx_ip))[0]
                 if str(r.get('table'))!=TABLE:
                     raise ValueError('Source-specific route not selected')
-                segment_nodes=bundle.get('segments',{}).get(policy['biz_id'],policy['via'])
-                if len(segment_nodes)>1 and (r.get('encap')!='seg6' or r.get('mode')!='inline'):
+                if expected_encap.get(policy['biz_id']) and (r.get('encap')!='seg6' or r.get('mode')!='inline'):
                     raise ValueError('Selected route does not carry SRv6 Inline')
             except ERRORS as exc:
                 ack['installed'].remove(policy['biz_id'])
@@ -295,7 +445,14 @@ def compressed_segments(calculation,policies):
     return result
 
 
-def dispatch(node, traffic_plan, calculation, export, output, shared_time, protocol='tcp', timeout=15):
+def request_expiry(traffic_end_at, shared_time, timeout=15, post_exit=False):
+    """Return the policy-request expiry without weakening normal in-run publish safety."""
+    if post_exit:
+        return shared_time + timeout
+    return min(traffic_end_at, shared_time + timeout)
+
+
+def dispatch(node, traffic_plan, calculation, export, output, shared_time, protocol='tcp', timeout=15, post_exit=False):
     """Send only this export's policies directly to their source nodes."""
     policies, invalid = read_exports(calculation, export, traffic_plan)
     groups = defaultdict(list)
@@ -303,7 +460,7 @@ def dispatch(node, traffic_plan, calculation, export, output, shared_time, proto
         groups[policy['src']].append(policy)
     run = traffic_plan['run_id']
     batch = uuid.uuid4().hex
-    expiry = min(traffic_plan['clock']['end_at'], shared_time + timeout)
+    expiry = request_expiry(traffic_plan['clock']['end_at'], shared_time, timeout, post_exit=post_exit)
     deadline = time.monotonic() + max(0, expiry - shared_time)
     receipts, delivery_errors = {}, {}
     policy_owner = traffic_plan.get('policy_owner', DEFAULT_POLICY_OWNER)

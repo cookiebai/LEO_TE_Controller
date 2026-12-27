@@ -9,9 +9,10 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import time
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import redis
 
@@ -21,6 +22,10 @@ else:
     from lsdb_integrate import node_identity
 
 ROOT = Path(__file__).resolve().parents[1]
+if not __package__:
+    sys.path.insert(0, str(ROOT))
+from throughput.lib.leo_throughput.redis_source import redis_source, tcp_connect
+
 STATE_DIR = Path('/run/leo-te/queue-db')
 PORT = 6380
 DATA_ACL = ('~leo:queue:*', '~leo:throughput:*', '+ping', '+get', '+mget', '+set',
@@ -67,6 +72,36 @@ def make_url(address, port, password=None):
     if not password:
         return f'redis://{host}:{port}/0'
     return f'redis://leo-queue:{quote(password,safe="")}@{host}:{port}/0'
+
+
+class SatelliteConnection(redis.Connection):
+    """redis-py 5.0.1 has no source_address argument for TCP connections."""
+
+    def _connect(self):
+        source = redis_source(self.host)
+        if source is None:
+            return super()._connect()
+        sock = tcp_connect(self.host, self.port,
+                           timeout=self.socket_connect_timeout,
+                           source_address=source)
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            if self.socket_keepalive:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+                for option, value in (self.socket_keepalive_options or {}).items():
+                    sock.setsockopt(socket.IPPROTO_TCP, option, value)
+            sock.settimeout(self.socket_timeout)
+            return sock
+        except Exception:
+            sock.close()
+            raise
+
+
+def redis_client(url, **options):
+    # Keep the native SSL and Unix-domain connection classes intact.
+    if urlsplit(url).scheme == 'redis':
+        options['connection_class'] = SatelliteConnection
+    return redis.Redis.from_url(url, **options)
 
 
 def admin_client(state):

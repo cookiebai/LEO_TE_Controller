@@ -36,6 +36,15 @@ def loopback(node):
     return f'fc00:{r:x}:{n:x}::1/128'
 
 
+def locator(node):
+    r,n=xy(node)
+    return f'fc00:{r:x}:{n:x}::/48'
+
+
+def locator_base(node):
+    return str(ipaddress.IPv6Network(locator(node)).network_address)
+
+
 def command(*args,timeout=10):
     p=subprocess.run(args,text=True,capture_output=True,timeout=timeout)
     if p.returncode:
@@ -131,7 +140,7 @@ def get_ports(node,cfg,interfaces,rings,cols,wrap):
         elif wrap and rings>1:selected['eth4']=name(1,n)
     result={};peers=set()
     for interface,peer in selected.items():
-        if (not isinstance(interface,str) or not IFACE.fullmatch(interface) or interface in ('lo','eth0')):
+        if (not isinstance(interface,str) or not IFACE.fullmatch(interface) or interface in ('lo','eth0','eth5')):
             warnings.append(f'{interface}: management/invalid interface skipped');continue
         if interface not in actual:
             warnings.append(f'{interface}: existing physical port missing');continue
@@ -152,9 +161,13 @@ def frr_config(node,ports):
         lines += [f'interface {iface}',f' ipv6 address {port["address"]}',' ipv6 router isis SRv6',
                   ' isis circuit-type level-1',' isis network point-to-point',' isis hello-interval 3',
                   ' isis hello-multiplier 3','!']
-    lines += ['router isis SRv6',f' net 49.0001.0000.{r:04x}.{n:04x}.00',
+    lines += ['segment-routing',' srv6','  locators','   locator LOC',
+              f'    prefix {locator(node)} block-len 32 node-len 16 func-bits 16',
+              '   exit','  exit',' exit','exit','!',
+              'router isis SRv6',f' net 49.0001.0000.{r:04x}.{n:04x}.00',
               ' is-type level-1',' metric-style wide',' topology ipv6-unicast',
-              ' attached-bit receive ignore',' log-adjacency-changes','!','line vty','!','end','']
+              ' attached-bit receive ignore',' log-adjacency-changes',
+              ' segment-routing on',' segment-routing srv6','  locator LOC','!','line vty','!','end','']
     return '\n'.join(lines)
 
 
@@ -227,6 +240,12 @@ def prepare(args):
         sysctl('lo','seg6_enabled',1)
         command('ip','link','set','lo','up')
         command('ip','-6','addr','replace',loopback(node),'dev','lo','nodad')
+        # Satellite loopbacks live inside their fc00:<ring>:<node>::/48 SRv6
+        # locator.  The kernel seg6local End route is what actually processes
+        # inline SRH packets at intermediate/tail satellites; FRR SRv6 state
+        # alone does not create this input route.
+        command('ip','-6','route','replace','local',locator_base(node)+'/128','dev','lo')
+        command('ip','-6','route','replace',locator(node),'encap','seg6local','action','End','dev','lo')
     except (OSError,RuntimeError,subprocess.SubprocessError) as exc:
         report.update(status='FAILED',error=str(exc));return report
     ready={}

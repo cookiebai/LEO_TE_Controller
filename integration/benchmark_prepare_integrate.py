@@ -33,7 +33,7 @@ def owned_worker(pid, run_id):
     )
 
 
-def prepare(address, run_id, port, wait_seconds, password, policy_owner=DEFAULT_POLICY_OWNER, *, ground=False):
+def prepare(address, run_id, port, wait_seconds, password, policy_owner=DEFAULT_POLICY_OWNER, *, ground=False, node_override=None):
     if policy_owner not in ('task1', 'task4'):
         raise ValueError('Invalid policy owner')
     is_controller = address in local_addresses()
@@ -41,7 +41,7 @@ def prepare(address, run_id, port, wait_seconds, password, policy_owner=DEFAULT_
         if not is_controller:
             raise ValueError('--ground belongs on the controller')
         address = unicast_ipv6(address)
-    node = None if ground else local_node()
+    node = None if ground else local_node(node_override)
     run_root = RUNTIME/'throughput'/run_id
     directory = run_root/'prepare'
     directory.mkdir(parents=True, exist_ok=True)
@@ -86,6 +86,8 @@ def prepare(address, run_id, port, wait_seconds, password, policy_owner=DEFAULT_
             command = [sys.executable, str(WORKER_SCRIPT), '--controller', address,
                        '--run-id', run_id, '--port', str(port), '--worker-only', '--smoke-test',
                        '--prepare-timeout', str(wait_seconds), '--policy-owner', policy_owner]
+            if node:
+                command += ['--node', node]
             with (directory/'worker.log').open('a') as log:
                 process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
                                            stdout=log, stderr=subprocess.STDOUT,
@@ -102,6 +104,7 @@ def main():
     parser.add_argument('--port', type=int, default=PORT)
     parser.add_argument('--policy-owner', choices=('task1','task4'), default=DEFAULT_POLICY_OWNER)
     parser.add_argument('--ground', action='store_true', help='Prepare a ground controller')
+    parser.add_argument('--node', help='Explicit endpoint identity for an independent traffic source')
     parser.add_argument('--prepare-timeout', type=int, default=7200,
                         help='Maximum seconds for prepared workers to wait for the test')
     args = parser.parse_args()
@@ -112,7 +115,8 @@ def main():
         parser.error('Invalid port or preparation wait time')
     try:
         report = prepare(controller_address(args.controller), token(args.run_id), args.port,
-                         args.prepare_timeout, password, args.policy_owner, ground=args.ground)
+                         args.prepare_timeout, password, args.policy_owner, ground=args.ground,
+                         node_override=args.node)
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         parser.exit(1, f'Preparation failed: {exc}\n')
     print(json.dumps(report, ensure_ascii=False, indent=2))

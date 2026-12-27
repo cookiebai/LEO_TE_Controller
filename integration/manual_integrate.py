@@ -13,15 +13,16 @@ from pathlib import Path
 
 import redis
 import yaml
+import re
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from integration.benchmark_prepare_integrate import prepare, owned_worker
 from integration.benchmark_workflow_integrate import (
-    local_node, node_map, prepare_demands, redis_now, wait_workers, wait_until,
-    run_traffic, wait_evidence, finish_measurements,
+    local_node, node_map, prepare_demands, redis_now, resolve_endpoint_identity,
+    wait_workers, wait_until, run_traffic, wait_evidence, finish_measurements,
 )
-from integration.queue_db_integrate import automatic_bind, start, local_queue_url, make_url, STATE_DIR, PORT
+from integration.queue_db_integrate import redis_client, automatic_bind, start, local_queue_url, make_url, STATE_DIR, PORT
 from integration.workflow_integrate import controller_address, local_addresses, run_module, smoke_demands
 from integration.throughput_store_integrate import sync_run, mark_te
 from integration.policy_apply_integrate import DEFAULT_POLICY_OWNER, dispatch
@@ -42,7 +43,7 @@ def read_json(path):
 
 
 def connection(url):
-    return redis.Redis.from_url(url, decode_responses=True, socket_timeout=3, socket_connect_timeout=2)
+    return redis_client(url, decode_responses=True, socket_timeout=3, socket_connect_timeout=2)
 
 
 def clear_measurements():
@@ -52,6 +53,13 @@ def clear_measurements():
     collected = RESULT/'collected'
     if collected.is_dir() and not collected.is_symlink():
         shutil.rmtree(collected)
+
+
+def ground_sender_name():
+    value = os.getenv('GROUND_SENDER_NAME', 'GROUND_CTRL').strip()
+    if not re.fullmatch(r'[A-Za-z0-9_.-]{1,96}', value) or re.fullmatch(r'L\d{4}', value):
+        raise ValueError('Invalid GROUND_SENDER_NAME')
+    return value
 
 
 def initialize(address, policy_owner=DEFAULT_POLICY_OWNER, *, ground=False, feeder=None):
@@ -78,13 +86,18 @@ def initialize(address, policy_owner=DEFAULT_POLICY_OWNER, *, ground=False, feed
             (RESULT/name).unlink(missing_ok=True)
         session = {'run_id':run_id, 'controller':address, 'node':node,
                    'ground':ground, 'feeder':feeder, 'policy_owner':policy_owner}
+        if ground:
+            session['controller_sender'] = ground_sender_name()
         write_json(SESSION, session)
         client.set(f'leo:throughput:{run_id}:policy-owner', policy_owner)
         client.set(ACTIVE, run_id)
-    return {'status':'INITIALIZED','controller':address,'ground':ground,'policy_owner':policy_owner,'result':str(RESULT)}
+    report = {'status':'INITIALIZED','controller':address,'ground':ground,'policy_owner':policy_owner,'result':str(RESULT)}
+    if ground:
+        report['controller_sender'] = ground_sender_name()
+    return report
 
 
-def prepare_node(address, timeout):
+def prepare_node(address, timeout, node_override=None):
     password = os.getenv('TE_QUEUE_DB_PASSWORD','')
     url = make_url(address,PORT,password)
     with connection(url) as client:
@@ -111,7 +124,8 @@ def prepare_node(address, timeout):
                     raise ValueError('Previous node preparation is still exiting; retry preparation')
                 time.sleep(.25)
     os.environ['TE_MANUAL_ACTIVE_KEY']=ACTIVE
-    report=prepare(address,run_id,PORT,timeout,password,policy_owner)
+    node=resolve_endpoint_identity(node_override)
+    report=prepare(address,run_id,PORT,timeout,password,policy_owner,node_override=node)
     write_json(pointer,report)
     return report
 
@@ -141,7 +155,12 @@ def command(a, client, session, env):
         classes=yaml.safe_load((ROOT/'config/controller.yaml').read_text())['lyapunov_engine']['traffic_classes']
         demands,skipped=prepare_demands(requested,addresses,classes)
         write_json(RESULT/'nodes.json',addresses);write_json(RESULT/'demands.json',demands)
-        return {'nodes':len(addresses),'links':len(snapshot['topology']['links']),'demands':demands,'skipped':skipped}
+        topology_snapshot = snapshot['topology']
+        return {'nodes':len(addresses),'links':len(topology_snapshot['links']),
+                'node_count':topology_snapshot.get('node_count',len(addresses)),
+                'directed_link_count':topology_snapshot.get('directed_link_count',len(topology_snapshot['links'])),
+                'ignored_leaf_count':topology_snapshot.get('ignored_leaf_count',0),
+                'demands':demands,'skipped':skipped}
     if a.action=='traffic':
         if not 0<=a.warmup<a.total_duration<=86400 or not 0<=a.ready_timeout<=600:
             raise ValueError('Invalid traffic duration or readiness timeout')
@@ -156,6 +175,7 @@ def command(a, client, session, env):
                   policy_owner=session.get('policy_owner',DEFAULT_POLICY_OWNER))
         if session.get('ground'):
             plan['controller_address'] = session['controller']
+            plan['controller_sender'] = session.get('controller_sender') or ground_sender_name()
         else:
             run_traffic(plan,session['node'],RESULT,env)
         if not client.set(prefix+'benchmark-plan',json.dumps(plan),nx=True):
@@ -173,7 +193,8 @@ def command(a, client, session, env):
         if not raw:raise ValueError('Run manual traffic first')
         traffic_plan=json.loads(raw)
         install=dispatch(session['node'],traffic_plan,read_json(RESULT/'plan.json'),
-                         export,RESULT/'policy-install.json',redis_now(client),a.policy_transport)
+                         export,RESULT/'policy-install.json',redis_now(client),a.policy_transport,
+                         post_exit=a.post_exit)
         return {'export_status':export['status'],'files_exported':export['count'],**install}
     raw=client.get(prefix+'clock')
     if not raw:
@@ -184,13 +205,28 @@ def command(a, client, session, env):
         wait_until(client,clock['phases']['baseline_end_at'])
         args=['--demands-file',RESULT/'demands.json','--output',RESULT/'plan.json']
         args += solver_arguments(a.lsdb_file, session['controller'], session.get('feeder'))
-        remaining=clock['end_at']-redis_now(client)-clock['phases']['te_seconds']
-        if remaining<=0:raise ValueError('Insufficient time for the TE window')
+        if a.queues_file:
+            args += ['--queues-file',str(a.queues_file)]
+        if a.as_of is not None:
+            args += ['--as-of',str(a.as_of)]
+        now=redis_now(client)
+        remaining=clock['end_at']-now-clock['phases']['te_seconds']
+        if a.post_exit:
+            if now<clock['end_at']:
+                raise ValueError('Post-exit solve requested before the traffic end time')
+            if not a.queues_file or a.as_of is None:
+                raise ValueError('Post-exit solve requires --queues-file and --as-of captured during the baseline measurement window')
+            timeout=300
+        else:
+            if remaining<=0:raise ValueError('Insufficient time for the TE window')
+            timeout=min(300,remaining)
         (RESULT/'plan.json').unlink(missing_ok=True)
-        if run_module('lyapunov_solver_integrate',args,env,timeout=min(300,remaining)):
+        if run_module('lyapunov_solver_integrate',args,env,timeout=timeout):
             raise RuntimeError('Solver failed; previous policies left intact')
         plan=read_json(RESULT/'plan.json')
-        return {'status':plan['status'],'routes':len(plan.get('routes',{}))}
+        return {'status':plan['status'],'routes':len(plan.get('routes',{})),
+                'post_exit':bool(a.post_exit),'solver_input_as_of':plan.get('solver_input_as_of'),
+                'queues_file':str(a.queues_file) if a.queues_file else None}
     if a.action=='te':
         window=mark_te(client,run_id,a.settle_seconds)
         write_json(RESULT/'te-window.json',window)
@@ -221,6 +257,7 @@ def main():
     add_feeder_arguments(init)
     prep=sub.add_parser('prepare');prep.add_argument('--controller',required=True)
     prep.add_argument('--prepare-timeout',type=int,default=7200)
+    prep.add_argument('--node',help='Explicit endpoint identity; overrides satellite detection and automatic SRC_Lxxxx inference')
     topo=sub.add_parser('topology');topo.add_argument('--demands-file',type=Path)
     topo.add_argument('--metrics-url');topo.add_argument('--lsdb-file',type=Path,help=argparse.SUPPRESS)
     traffic=sub.add_parser('traffic')
@@ -236,8 +273,12 @@ def main():
     g.add_argument('-t',dest='transport',action='store_const',const='tcp')
     traffic.set_defaults(transport='mixed')
     solve=sub.add_parser('solve');solve.add_argument('--lsdb-file',type=Path,help=argparse.SUPPRESS)
+    solve.add_argument('--queues-file',type=Path,help='Captured queue snapshots keyed by node for post-run replay')
+    solve.add_argument('--as-of',type=float,help='Epoch capture time used for queue/telemetry freshness validation')
+    solve.add_argument('--post-exit',action='store_true',help='Allow solving after the complete traffic run using captured baseline evidence')
     publish=sub.add_parser('publish')
     publish.add_argument('--policy-transport',choices=('tcp','udp'),default='tcp')
+    publish.add_argument('--post-exit',action='store_true',help='Allow policy publication after the traffic clock end for split independent-run experiments')
     te=sub.add_parser('te');te.add_argument('--settle-seconds',type=float,default=3)
     sub.add_parser('measure');sub.add_parser('status')
     a=p.parse_args()
@@ -255,7 +296,7 @@ def main():
                                   a.policy_owner, ground=ground, feeder=feeder)
             elif a.action=='prepare':
                 if not 1<=a.prepare_timeout<=86400:raise ValueError('Invalid prepare timeout')
-                report=prepare_node(controller_address(a.controller),a.prepare_timeout)
+                report=prepare_node(controller_address(a.controller),a.prepare_timeout,a.node)
             else:
                 session=read_json(SESSION)
                 if session['controller'] not in local_addresses():
