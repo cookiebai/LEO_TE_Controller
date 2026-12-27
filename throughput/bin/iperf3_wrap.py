@@ -29,6 +29,9 @@ from leo_throughput.common import (  # noqa: E402
     write_final_result,
 )
 
+DEFAULT_TCP_MSS_BYTES = 1200
+DEFAULT_TCP_RATE_MODE = "fq-rate"
+
 
 def family_flag(family):
     family = normalize_family(family)
@@ -165,12 +168,21 @@ def run_client(args):
     start_at = wait_for_start(args.start_at, args.start_file) if (args.start_at is not None or args.start_file) else time.time()
     wait_until(start_at)
     bitrate = str(int(round(rate_kbps * 1000.0)))
+    tcp_rate_mode = getattr(args, 'tcp_rate_mode', DEFAULT_TCP_RATE_MODE)
+    if tcp_rate_mode not in ("fq-rate", "bitrate"):
+        raise ValueError("tcp-rate-mode must be fq-rate or bitrate")
+    rate_args = ["-b", bitrate] if args.transport == 'udp' or tcp_rate_mode == 'bitrate' else ["--fq-rate", bitrate]
     cmd = [
-        "iperf3", "-c", args.destination, "-b", bitrate, "-t", str(args.duration),
+        "iperf3", "-c", args.destination, *rate_args, "-t", str(args.duration),
         "-i", "1", "-J", "-p", str(args.port), "-l", str(args.payload_bytes),
     ]
     if args.transport == 'udp':
         cmd.append('-u')
+    else:
+        tcp_mss = int(getattr(args, 'tcp_mss_bytes', DEFAULT_TCP_MSS_BYTES))
+        if not 1 <= tcp_mss <= 65535:
+            raise ValueError("tcp-mss-bytes must be in 1..65535")
+        cmd += ["-M", str(tcp_mss)]
     cmd += family_flag(args.family)
     if args.source_ip:
         cmd += ["-B", args.source_ip]
@@ -230,6 +242,10 @@ def parse_args(argv=None):
     rates.add_argument("--rate-kbps", type=float)
     rates.add_argument("--rate-mbps", type=float)
     client.add_argument("--payload-bytes", type=int, default=1000)
+    client.add_argument("--tcp-mss-bytes", type=int, default=DEFAULT_TCP_MSS_BYTES,
+                        help="TCP maximum segment size passed to iperf3 -M; keeps SRv6-encapsulated packets within the 1500-byte lab MTU")
+    client.add_argument("--tcp-rate-mode", choices=("fq-rate", "bitrate"), default=DEFAULT_TCP_RATE_MODE,
+                        help="TCP rate control: Linux SO_MAX_PACING_RATE via iperf3 --fq-rate by default; use bitrate for the legacy application-layer -b behavior")
     client.add_argument("--duration", type=int, required=True)
     client.add_argument("--start-at", type=float)
     client.add_argument("--start-file")

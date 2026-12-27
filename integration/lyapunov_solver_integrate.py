@@ -22,7 +22,7 @@ from integration.lsdb_integrate import parse_lsdb, read_lsdb, write_json
 from integration.feeder_lsdb_integrate import add_feeder_arguments, feeder_config, read_feeder_topology, unicast_ipv6
 from integration.topo_sniffer_integrate import reconstruct_topology, compare_and_select
 from integration.telemetry_dky_integrate import read_lists, merge_rows
-from integration.queue_db_integrate import local_queue_url
+from integration.queue_db_integrate import redis_client, local_queue_url
 from python_te_solver.lyapunov_solver import LyapunovSolver
 
 def number(value, minimum=0, maximum=None):
@@ -56,7 +56,7 @@ def read_optional_file(path, expected_type, fallback, label):
 
 
 def database(url):
-    return redis.Redis.from_url(url, decode_responses=True, socket_timeout=3, socket_connect_timeout=3)
+    return redis_client(url, decode_responses=True, socket_timeout=3, socket_connect_timeout=3)
 
 
 def get_queues(topology, config, url=None, all_nodes=False):
@@ -265,6 +265,7 @@ def main():
     add_feeder_arguments(p)
     p.add_argument('--telemetry-file', help='Optional normalized link metrics JSON')
     p.add_argument('--queues-file', help='Optional JSON object keyed by node ID')
+    p.add_argument('--as-of', type=float, help='Optional epoch time used to validate snapshot freshness; required for post-run replay of captured queue evidence')
     p.add_argument('--demands-file', help='Optional demand JSON list; default is the configured empty list')
     p.add_argument('--output', type=Path, default=Path('/run/leo-te/plan.json'))
     args = p.parse_args()
@@ -276,6 +277,7 @@ def main():
     except ValueError as exc:
         p.error(str(exc))
     cfg = yaml.safe_load(args.config.read_text())
+    as_of = time.time() if args.as_of is None else float(args.as_of)
     primary_warnings = []
     feeder_audit = {}
     try:
@@ -292,7 +294,7 @@ def main():
     else:
         queues, queue_warnings = get_queues(primary or {'nodes':[]}, cfg['queue'],
                                            os.getenv('TE_QUEUE_REDIS_URL') or cfg['queue']['redis_url'] or local_queue_url(), all_nodes=True)
-    independent = reconstruct_topology(queues, cfg['queue']['max_age_seconds'])
+    independent = reconstruct_topology(queues, cfg['queue']['max_age_seconds'], now=as_of)
     topology, verification = compare_and_select(primary, independent)
     if feeder_audit:
         verification['feeder_lsdb'] = feeder_audit
@@ -311,7 +313,7 @@ def main():
         write_json(args.output, report)
         print(json.dumps(report, ensure_ascii=False))
         return
-    graph, audit = fuse(topology, telemetry, queues, cfg)
+    graph, audit = fuse(topology, telemetry, queues, cfg, now=as_of)
     solver = LyapunovSolver(args.config.parent/cfg['solver_config'])
     # This interface exports a complete physical path, not an SRH segment list.
     # The downstream task-1 executor owns SID encoding and its depth limit.
@@ -332,7 +334,7 @@ def main():
     missing = [f['id'] for f in flows if f['id'] not in routes]
     status = ('WAITING_FOR_DEMANDS' if not requested else 'SOLVER_ERROR' if solver_error else
               'PARTIAL_PLAN' if skipped or missing else 'PLAN_READY')
-    report = dict(status=status, generated_at=time.time(), topology=topology, link_metrics=audit,
+    report = dict(status=status, generated_at=time.time(), solver_input_as_of=as_of, topology=topology, link_metrics=audit,
                   topology_verification=verification,
                   fallback_links=sum(bool(row['fallbacks']) for row in audit),
                   warnings=warnings+queue_warnings+topology['warnings'],

@@ -76,6 +76,9 @@ def validate_demands(demands, allow_duplicate_pairs=False):
             raise AgentError(f"{flow}: rate must be positive")
         if demand.get("port") is not None and not 1 <= int(demand["port"]) <= 65535:
             raise AgentError(f"{flow}: port must be in 1..65535")
+        raw_proto = demand.get("protocol") if demand.get("protocol") is not None else demand.get("transport")
+        if raw_proto is not None and str(raw_proto).strip().lower() not in ("udp", "tcp"):
+            raise AgentError(f"{flow}: protocol must be 'udp' or 'tcp', got {raw_proto!r}")
         try:
             mode = measurement_mode(demand)
         except ValueError as exc:
@@ -122,7 +125,12 @@ def prepare_flows(demands, args, node_map):
         if measurement_mode(flow) == 'iface':
             raise AgentError(f'{flow_id}: endpoint traffic modes require endpoint evidence; iface sampling is a separate tool')
         mode = 'probe' if args.native else 'iperf3'
-        transport = protocol_by_id[flow_id] if args.transport_mode == 'mixed' else args.transport_mode
+        raw_proto = flow.get("protocol") if flow.get("protocol") is not None else flow.get("transport")
+        flow_proto = str(raw_proto).strip().lower() if raw_proto is not None else ""
+        if args.transport_mode == 'mixed':
+            transport = flow_proto if flow_proto in ('udp', 'tcp') else protocol_by_id[flow_id]
+        else:
+            transport = args.transport_mode
         tx_node = str(flow.get("tx_node") or flow["src"])
         rx_node = str(flow.get("rx_node") or flow["dst"])
         sampler_node = str(flow.get("sampler_node") or flow["dst"])

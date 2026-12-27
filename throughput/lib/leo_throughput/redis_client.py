@@ -9,6 +9,8 @@ import json
 import socket
 from urllib.parse import unquote, urlparse
 
+from .redis_source import redis_source, tcp_connect
+
 
 class RedisError(RuntimeError):
     pass
@@ -39,7 +41,9 @@ class RedisConnection:
         except ValueError as exc:
             raise ValueError("Redis URL database must be an integer") from exc
         self.timeout = timeout
-        self.socket = socket.create_connection((self.host, self.port), timeout=timeout)
+        self.socket = tcp_connect(
+            self.host, self.port, timeout=timeout, source_address=redis_source(self.host)
+        )
         self.socket.settimeout(timeout)
         self.reader = self.socket.makefile("rb")
         if self.password is not None:

@@ -10,10 +10,10 @@ from pathlib import Path
 import redis
 
 if __package__:
-    from .queue_db_integrate import local_queue_url
+    from .queue_db_integrate import redis_client, local_queue_url
     from .lsdb_integrate import write_json
 else:
-    from queue_db_integrate import local_queue_url
+    from queue_db_integrate import redis_client, local_queue_url
     from lsdb_integrate import write_json
 
 FORMAT = 'leo-throughput-sample-v1'
@@ -162,7 +162,7 @@ def main():
         if args.total_duration is not None:
             args.duration=args.total_duration-args.warmup
     try:
-        client = redis.Redis.from_url(url, decode_responses=True, socket_timeout=5, socket_connect_timeout=3)
+        client = redis_client(url, decode_responses=True, socket_timeout=5, socket_connect_timeout=3)
         try:
             if args.action=='collect': report=collect(client,args.run_id,args.output_dir)
             elif args.action=='mark-te': report=mark_te(client,args.run_id,args.settle_seconds)

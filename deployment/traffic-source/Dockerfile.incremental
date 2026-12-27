@@ -1,0 +1,54 @@
+# Incremental traffic-source build overlaying the exact same Git repository
+# source onto an existing leo-traffic-source base image.
+#
+# Build from repository root:
+#   ./deployment/traffic-source/build.sh --incremental
+ARG BASE_IMAGE=leo-traffic-source:isis-v6-20261218
+FROM ${BASE_IMAGE}
+
+ARG GIT_COMMIT=unknown
+ARG BUILD_DATE=unknown
+
+LABEL org.opencontainers.image.title="leo-traffic-source" \
+      org.opencontainers.image.description="Standalone IS-ISv6 leaf traffic source (incremental overlay from Git source)" \
+      org.opencontainers.image.revision="${GIT_COMMIT}" \
+      org.opencontainers.image.created="${BUILD_DATE}" \
+      org.leo-te.role="standalone-traffic-source" \
+      org.leo-te.build-mode="incremental" \
+      org.leo-te.satellite-attach-iface="eth5"
+
+COPY run_integrate.sh /LEO_TE_Controller/run_integrate.sh
+COPY integration /LEO_TE_Controller/integration
+COPY throughput /LEO_TE_Controller/throughput
+COPY config/controller.yaml /LEO_TE_Controller/config/controller.yaml
+COPY config/controller_integrate.yaml /LEO_TE_Controller/config/controller_integrate.yaml
+COPY udp_flow_probe.py /LEO_TE_Controller/udp_flow_probe.py
+COPY tests/fixtures/traffic_source_v3/demands_ext12_v3_tcp.json /demands_ext12_v3_tcp.json
+COPY tests/fixtures/traffic_source_v3/demands_ext12_v3_tcp.json /demands_v3.json
+COPY deployment/traffic-source/traffic_source_init.py /usr/local/bin/traffic_source_init.py
+COPY deployment/traffic-source/start-traffic-source.sh /usr/local/bin/start-traffic-source.sh
+COPY deployment/node-ops/clear_srv6.sh /clear_srv6.sh
+COPY deployment/node-ops/monitor_6504.sh /monitor_6504.sh
+
+RUN chmod 0755 /usr/local/bin/traffic_source_init.py /usr/local/bin/start-traffic-source.sh \
+    && chmod 0755 /clear_srv6.sh /monitor_6504.sh /LEO_TE_Controller/run_integrate.sh /LEO_TE_Controller/throughput/bin/* \
+    && ln -sf /LEO_TE_Controller/throughput/bin/leo_throughput_agent.py /usr/local/bin/leo_throughput_agent.py \
+    && ln -sf /LEO_TE_Controller/throughput/bin/udp_probe_dualstack.py /usr/local/bin/udp_probe_dualstack.py \
+    && ln -sf /LEO_TE_Controller/throughput/bin/native_tcp.py /usr/local/bin/native_tcp.py \
+    && ln -sf /LEO_TE_Controller/throughput/bin/iperf3_wrap.py /usr/local/bin/iperf3_wrap.py \
+    && ln -sf /LEO_TE_Controller/udp_flow_probe.py /usr/local/bin/udp_flow_probe.py \
+    && PYTHONDONTWRITEBYTECODE=1 python3 -B -m py_compile \
+         /usr/local/bin/traffic_source_init.py \
+         /LEO_TE_Controller/integration/node_ops_integrate.py \
+         /LEO_TE_Controller/throughput/bin/leo_throughput_agent.py \
+         /LEO_TE_Controller/throughput/bin/iperf3_wrap.py \
+         /LEO_TE_Controller/throughput/lib/leo_throughput/redis_client.py \
+         /LEO_TE_Controller/throughput/lib/leo_throughput/redis_source.py \
+    && PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, redis, yaml, networkx
+d = json.load(open('/demands_ext12_v3_tcp.json', encoding='utf-8'))
+tcp = sum(1 for x in d if x.get('protocol') == 'tcp')
+udp = sum(1 for x in d if x.get('protocol') == 'udp')
+assert len(d) == 24 and tcp == 11 and udp == 13
+print('traffic-source-incremental-smoke-ok', redis.__version__, yaml.__version__, networkx.__version__, f'tcp={tcp} udp={udp}')
+PY

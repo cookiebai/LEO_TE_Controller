@@ -14,11 +14,11 @@ from pathlib import Path
 if __package__:
     from .lsdb_integrate import read_lsdb, parse_lsdb, write_json, node_identity
     from .topo_sniffer_integrate import local_interface_report
-    from .queue_db_integrate import local_queue_url
+    from .queue_db_integrate import redis_client, local_queue_url
 else:
     from lsdb_integrate import read_lsdb, parse_lsdb, write_json, node_identity
     from topo_sniffer_integrate import local_interface_report
-    from queue_db_integrate import local_queue_url
+    from queue_db_integrate import redis_client, local_queue_url
 
 
 def command(*args):
@@ -54,7 +54,9 @@ def neighbor_ports(topology, neighbor_text, area='SRv6', level=1, issues=None):
             continue
         peer = aliases.get(fields[0].lower().removesuffix('.00'))
         iface = fields[1].split('@')[0]
-        if iface in ('lo', 'eth0'):
+        if iface in ('lo', 'eth0', 'eth5'):
+            continue
+        if fields[0].lower().removesuffix('.00') in set(topology.get('ignored_leaf_system_ids') or ()):
             continue
         if not peer or peer == local:
             issues.append(f'Unresolved local adjacency: {fields[0]} on {iface}')
@@ -116,7 +118,7 @@ def configured_ports(text):
             iface = line.split()[1]
         elif line and not line[0].isspace():
             iface = None
-        elif iface and line.strip() == 'ipv6 router isis SRv6' and iface not in ('lo', 'eth0'):
+        elif iface and line.strip() == 'ipv6 router isis SRv6' and iface not in ('lo', 'eth0', 'eth5'):
             ports.add(iface)
     if not ports:
         raise ValueError('No IS-IS business interfaces in /etc/frr/frr.conf; run the node configuration first')
@@ -302,7 +304,7 @@ def main():
     if args.redis_url:
         import redis
         try:
-            client = redis.Redis.from_url(args.redis_url, socket_timeout=3, socket_connect_timeout=3)
+            client = redis_client(args.redis_url, socket_timeout=3, socket_connect_timeout=3)
         except (ValueError, TypeError, redis.RedisError) as exc:
             redis_issue = f'Redis configuration unavailable: {type(exc).__name__}'
     prior = {}; refresh_at = 0; node = None; ports = {}; expected = []; issues = []
