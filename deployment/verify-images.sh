@@ -15,7 +15,7 @@ Verify both candidate Docker images against this Git working tree:
   - Image existence, IDs and sizes
   - Byte-for-byte SHA256 match of shared files across Git tree and both images
   - Required runtime tools (python3, iperf3 with --fq-rate, vtysh, zebra, isisd, ip, tc)
-  - Integration & traffic-source module imports and demands_ext12_v3_tcp.json parsing
+  - Integration & traffic-source module imports plus demands_v3.json/demands_ext12_v3_tcp.json consistency
 
 Options:
   --integration-image <name:tag>  Integration image tag
@@ -80,14 +80,26 @@ for bin in python3 iperf3 vtysh ip tc; do
 done
 iperf3 --help 2>&1 | grep -q -- "--fq-rate" || { echo "iperf3 missing --fq-rate" >&2; exit 1; }
 test -x /route_monitor.sh
+test -x /clear_srv6.sh
+test -x /monitor_6504.sh
 test -x /LEO_TE_Controller/run_integrate.sh
+sh /clear_srv6.sh --help >/dev/null
+sh /monitor_6504.sh --help >/dev/null
 grep -q "GROUND_SENDER_PREFIX" /route_monitor.sh || { echo "route_monitor.sh missing GROUND_SENDER_PREFIX" >&2; exit 1; }
 PYTHONDONTWRITEBYTECODE=1 python3 -B - <<PY
 import json, sys
 sys.path.insert(0, "/LEO_TE_Controller")
 from integration.benchmark_workflow_integrate import prepare_demands, resolve_endpoint_identity
+from integration.node_ops_integrate import is_encap_seg6_line
 from integration.queue_agent_integrate import configured_ports
+assert is_encap_seg6_line("fc00:2:2::1 encap seg6 mode encap segs 1 [ fc00:1:2::1 ] dev eth1")
+assert not is_encap_seg6_line("fc00:1:1::/48 encap seg6local action End dev lo")
 d = json.load(open("/demands_ext12_v3_tcp.json", encoding="utf-8"))
+d_short = json.load(open("/demands_v3.json", encoding="utf-8"))
+assert d_short == d
+short_tcp = sum(1 for x in d_short if x.get("protocol") == "tcp")
+short_udp = sum(1 for x in d_short if x.get("protocol") == "udp")
+assert len(d_short) == 24 and short_tcp == 11 and short_udp == 13
 addrs = {f"L{r:02d}{n:02d}": f"fc00:{r}:{n}::1" for r in range(1,7) for n in range(1,12)}
 acc, sk = prepare_demands(d, addrs, {"class_1_urllc","class_2_embb","class_3_background"})
 assert len(acc) == 24 and not sk
@@ -109,16 +121,27 @@ test -x /usr/lib/frr/isisd
 grep -q "^isisd=yes" /etc/frr/daemons
 test -x /usr/local/bin/traffic_source_init.py
 test -x /usr/local/bin/start-traffic-source.sh
+test -x /clear_srv6.sh
+test -x /monitor_6504.sh
 test -x /LEO_TE_Controller/run_integrate.sh
+sh /clear_srv6.sh --help >/dev/null
+sh /monitor_6504.sh --help >/dev/null
 iperf3 --help 2>&1 | grep -q -- "--fq-rate" || { echo "iperf3 missing --fq-rate" >&2; exit 1; }
 PYTHONDONTWRITEBYTECODE=1 python3 -B - <<PY
 import importlib.util, json, sys, types
 import redis, yaml, networkx
 sys.path.insert(0, "/LEO_TE_Controller")
 from integration.benchmark_workflow_integrate import resolve_endpoint_identity
+from integration.node_ops_integrate import is_encap_seg6_line
+assert is_encap_seg6_line("fc00:2:2::1 encap seg6 mode encap segs 1 [ fc00:1:2::1 ] dev eth1")
 spec = importlib.util.spec_from_file_location("agent", "/LEO_TE_Controller/throughput/bin/leo_throughput_agent.py")
 mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
 d = json.load(open("/demands_ext12_v3_tcp.json", encoding="utf-8"))
+d_short = json.load(open("/demands_v3.json", encoding="utf-8"))
+assert d_short == d
+short_tcp = sum(1 for x in d_short if x.get("protocol") == "tcp")
+short_udp = sum(1 for x in d_short if x.get("protocol") == "udp")
+assert len(d_short) == 24 and short_tcp == 11 and short_udp == 13
 mod.validate_demands(d)
 neigh = "Area SRv6:\n  System Id           Interface   L  State        Holdtime SNPA\n  L0306               eth0        1  Up           28       0000.0000.0000\n"
 assert resolve_endpoint_identity(identities=set(), neighbor_text=neigh, status_file="/missing", environ={}) == "SRC_L0306"

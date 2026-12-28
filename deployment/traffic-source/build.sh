@@ -108,6 +108,9 @@ required_files=(
   "deployment/traffic-source/Dockerfile.incremental"
   "deployment/traffic-source/traffic_source_init.py"
   "deployment/traffic-source/start-traffic-source.sh"
+  "deployment/node-ops/clear_srv6.sh"
+  "deployment/node-ops/monitor_6504.sh"
+  "integration/node_ops_integrate.py"
   "throughput/bin/leo_throughput_agent.py"
   "throughput/bin/iperf3_wrap.py"
   "throughput/lib/leo_throughput/redis_client.py"
@@ -124,8 +127,11 @@ done
 
 echo "[preflight] checking shell & Python syntax..."
 bash -n "${REPO_ROOT}/deployment/traffic-source/start-traffic-source.sh"
+bash -n "${REPO_ROOT}/deployment/node-ops/clear_srv6.sh"
+bash -n "${REPO_ROOT}/deployment/node-ops/monitor_6504.sh"
 PYTHONDONTWRITEBYTECODE=1 python3 -B -m py_compile \
   "${REPO_ROOT}/deployment/traffic-source/traffic_source_init.py" \
+  "${REPO_ROOT}/integration/node_ops_integrate.py" \
   "${REPO_ROOT}/throughput/bin/leo_throughput_agent.py" \
   "${REPO_ROOT}/throughput/bin/iperf3_wrap.py" \
   "${REPO_ROOT}/throughput/lib/leo_throughput/redis_client.py" \

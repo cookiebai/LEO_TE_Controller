@@ -42,12 +42,15 @@ COPY config/controller.yaml /LEO_TE_Controller/config/controller.yaml
 COPY config/controller_integrate.yaml /LEO_TE_Controller/config/controller_integrate.yaml
 COPY udp_flow_probe.py /LEO_TE_Controller/udp_flow_probe.py
 COPY tests/fixtures/traffic_source_v3/demands_ext12_v3_tcp.json /demands_ext12_v3_tcp.json
+COPY tests/fixtures/traffic_source_v3/demands_ext12_v3_tcp.json /demands_v3.json
 COPY deployment/traffic-source/traffic_source_init.py /usr/local/bin/traffic_source_init.py
 COPY deployment/traffic-source/start-traffic-source.sh /usr/local/bin/start-traffic-source.sh
+COPY deployment/node-ops/clear_srv6.sh /clear_srv6.sh
+COPY deployment/node-ops/monitor_6504.sh /monitor_6504.sh
 
 RUN sed -i 's/^isisd=.*/isisd=yes/' /etc/frr/daemons \
     && chmod 0755 /usr/local/bin/traffic_source_init.py /usr/local/bin/start-traffic-source.sh \
-    && chmod 0755 /LEO_TE_Controller/run_integrate.sh /LEO_TE_Controller/throughput/bin/* \
+    && chmod 0755 /clear_srv6.sh /monitor_6504.sh /LEO_TE_Controller/run_integrate.sh /LEO_TE_Controller/throughput/bin/* \
     && ln -sf /LEO_TE_Controller/throughput/bin/leo_throughput_agent.py /usr/local/bin/leo_throughput_agent.py \
     && ln -sf /LEO_TE_Controller/throughput/bin/udp_probe_dualstack.py /usr/local/bin/udp_probe_dualstack.py \
     && ln -sf /LEO_TE_Controller/throughput/bin/native_tcp.py /usr/local/bin/native_tcp.py \
@@ -56,6 +59,7 @@ RUN sed -i 's/^isisd=.*/isisd=yes/' /etc/frr/daemons \
     && mkdir -p /run/traffic-source /run/leo-te /var/log/frr \
     && PYTHONDONTWRITEBYTECODE=1 python3 -B -m py_compile \
          /usr/local/bin/traffic_source_init.py \
+         /LEO_TE_Controller/integration/node_ops_integrate.py \
          /LEO_TE_Controller/throughput/bin/leo_throughput_agent.py \
          /LEO_TE_Controller/throughput/bin/iperf3_wrap.py \
          /LEO_TE_Controller/throughput/lib/leo_throughput/redis_client.py \

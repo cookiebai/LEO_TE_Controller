@@ -77,7 +77,7 @@ for iface in eth1 eth2 eth3 eth4; do
   run_logged sysctl -w "net.ipv6.conf.${iface}.seg6_enabled=1" || fail "cannot enable seg6 on $iface"
 done
 
-end_route=(ip -6 route add "$LOCATOR_PREFIX" encap seg6local action End dev lo)
+end_route=(ip -6 route replace "$LOCATOR_PREFIX" encap seg6local action End dev lo)
 if run_logged "${end_route[@]}"; then
   log "END_ROUTE_ADDED node=$NAME prefix=$LOCATOR_PREFIX"
 else

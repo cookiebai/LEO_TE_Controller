@@ -6,7 +6,10 @@ import importlib.util
 import io
 import json
 import os
+import shutil
+import signal
 import socket
+import subprocess
 import sys
 import tempfile
 import types
@@ -24,6 +27,7 @@ from integration.benchmark_workflow_integrate import (  # noqa: E402
     prepare_demands, resolve_endpoint_identity, up_satellite_neighbors,
 )
 import integration.manual_integrate as manual_integrate  # noqa: E402
+import integration.node_ops_integrate as node_ops  # noqa: E402
 
 _agent_spec = importlib.util.spec_from_file_location(
     "leo_throughput_agent",
@@ -427,6 +431,222 @@ class TestGroundSenderCompatibility(unittest.TestCase):
         self.assertFalse(allowed("fc00:200:1::1", "fc00:200:1::1"))
         self.assertFalse(allowed("GROUND_CTRL", "fc00:200:1::1"))
         self.assertFalse(allowed("OTHER_CTRL", "fc00:100:63::2"))
+
+
+class TestNodeOpsIntegrate(unittest.TestCase):
+    @staticmethod
+    def completed(stdout="", returncode=0, stderr=""):
+        return types.SimpleNamespace(stdout=stdout, stderr=stderr, returncode=returncode)
+
+    def make_ip_runner(self, main_lines, table_6004_lines, delete_calls):
+        def runner(argv, timeout=10):
+            if argv[:4] == ["ip", "-6", "route", "show"]:
+                if "table" in argv:
+                    self.assertEqual(argv[argv.index("table") + 1], "6004")
+                    return self.completed("\n".join(table_6004_lines) + ("\n" if table_6004_lines else ""))
+                return self.completed("\n".join(main_lines) + ("\n" if main_lines else ""))
+            if argv[:4] == ["ip", "-6", "route", "del"]:
+                delete_calls.append(list(argv))
+                return self.completed()
+            raise AssertionError(f"unexpected command: {argv}")
+        return runner
+
+    def test_clear_srv6_deletes_only_exact_encap_seg6_routes(self):
+        main_lines = [
+            "fc00:0002:0002::1  encap seg6 mode encap segs 2 [ fc00:0001:0002::1 fc00:0002:0002::1 ] dev eth1 metric 1024 pref medium",
+            "fc00:0001:0001::/48 encap seg6local action End dev lo metric 1024 pref medium",
+            "fc00:100::/64 dev eth0 proto kernel metric 256 pref medium",
+            "fc00:0002:0002::1 via fe80::1 dev eth1 proto isis metric 20 pref medium",
+            "fe80::/64 dev eth0 proto kernel metric 256 pref medium",
+        ]
+        table_lines = [
+            "fc00:0003:0003::1 encap seg6 mode encap segs 1 [ fc00:0001:0003::1 ] dev eth2 metric 10 pref medium",
+            "fc00:200::/64 dev eth3 proto kernel metric 256 pref medium",
+        ]
+        delete_calls = []
+        payload, rc = node_ops.clear_srv6(runner=self.make_ip_runner(main_lines, table_lines, delete_calls))
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(payload["status"], "ok")
+        self.assertEqual(payload["removed_main"], 1)
+        self.assertEqual(payload["removed_table_6004"], 1)
+        self.assertEqual(len(delete_calls), 2)
+        deleted_prefixes = [call[4] for call in delete_calls]
+        self.assertIn("fc00:0002:0002::1", deleted_prefixes)
+        self.assertIn("fc00:0003:0003::1", deleted_prefixes)
+        self.assertNotIn("fc00:0001:0001::/48", deleted_prefixes)
+        self.assertNotIn("fc00:100::/64", deleted_prefixes)
+
+        main_delete = next(call for call in delete_calls if call[4] == "fc00:0002:0002::1")
+        segs_index = main_delete.index("segs") + 1
+        self.assertEqual(main_delete[segs_index], "fc00:0001:0002::1,fc00:0002:0002::1")
+        self.assertNotIn("[", main_delete)
+        self.assertNotIn("pref", main_delete)
+        table_delete = next(call for call in delete_calls if call[4] == "fc00:0003:0003::1")
+        self.assertEqual(table_delete[5:7], ["table", "6004"])
+
+    def test_clear_srv6_is_idempotent_when_no_encap_seg6_routes_exist(self):
+        ordinary_lines = [
+            "fc00:0001:0001::/48 encap seg6local action End dev lo metric 1024 pref medium",
+            "fc00:100::/64 dev eth0 proto kernel metric 256 pref medium",
+            "default via fe80::1 dev eth0 proto ra metric 100 pref medium",
+        ]
+        delete_calls = []
+        payload, rc = node_ops.clear_srv6(runner=self.make_ip_runner(ordinary_lines, ordinary_lines, delete_calls))
+        self.assertEqual(rc, 0)
+        self.assertEqual(payload, {"status": "ok", "removed_main": 0, "removed_table_6004": 0})
+        self.assertEqual(delete_calls, [])
+
+    @staticmethod
+    def write_fake_cmdline(root, pid, *argv):
+        process_dir = Path(root) / str(pid)
+        process_dir.mkdir(parents=True, exist_ok=True)
+        (process_dir / "cmdline").write_bytes(b"\0".join(item.encode() for item in argv) + b"\0")
+
+    def populate_monitor_proc(self, root):
+        self.write_fake_cmdline(root, 101, "bash", "/route_monitor.sh")
+        self.write_fake_cmdline(root, 102, "python3", "-", "L0101", "fc00:0001:0001::1", "6504")
+        self.write_fake_cmdline(root, 103, "python3", "-", "L0101", "fc00:0001:0001::1", "6505")
+        self.write_fake_cmdline(root, 104, "python3", "-c", "print('unrelated')")
+        self.write_fake_cmdline(root, 105, "sh", "-c", "sh /route_monitor.sh")
+        self.write_fake_cmdline(root, os.getpid(), "python3", "-", "L0101", "fc00:0001:0001::1", "6504")
+
+    @staticmethod
+    def write_fake_udp6_listener(root, inode=12345, port_hex="1968"):
+        net_dir = Path(root) / "net"
+        net_dir.mkdir(parents=True, exist_ok=True)
+        (net_dir / "udp6").write_text(
+            "  sl  local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode ref pointer drops\n"
+            f"  0: {'0' * 32}:{port_hex} {'0' * 32}:0000 07 00000000:00000000 00:00000000 00000000 0 0 {inode} 2 0000000000000000 0\n",
+            encoding="utf-8",
+        )
+
+    @staticmethod
+    def give_udp_socket(root, pid, inode=12345):
+        fd = Path(root) / str(pid) / "fd"
+        fd.mkdir(exist_ok=True)
+        (fd / str(inode)).symlink_to(f"socket:[{inode}]")
+
+    def test_monitor_occupied_when_socket_owner_cannot_be_verified(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.populate_monitor_proc(root)
+            self.write_fake_udp6_listener(root)
+            self.assertEqual(node_ops.monitor_status(root)["status"], "occupied")
+            self.give_udp_socket(root, 104)
+            status = node_ops.monitor_status(root)
+            self.assertEqual(status["status"], "occupied")
+            self.assertEqual(status["socket_pids"], [104])
+            self.assertEqual(status["monitor_pids"], [101, 102])
+            launch = unittest.mock.Mock()
+            reply, rc = node_ops.start_monitor(proc_root=root, popen_factory=launch)
+            self.assertNotEqual(rc, 0)
+            self.assertFalse(reply["started"])
+            launch.assert_not_called()
+
+    def test_monitor_rejects_unrelated_listener_even_with_listen_log(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write_fake_cmdline(root, 104, "python3", "other.py")
+            self.write_fake_udp6_listener(root)
+            self.give_udp_socket(root, 104)
+            log = root / "receiver.log"
+            log.write_text("LISTEN port=6504\n")
+            self.assertEqual(node_ops.monitor_status(root)["status"], "occupied")
+            self.assertFalse(node_ops.wait_for_monitor_ready(log, 0, 0, proc_root=root))
+            payload, rc = node_ops.stop_monitor(proc_root=root, killer=self.fail)
+            self.assertNotEqual(rc, 0)
+            self.assertEqual(payload["signaled"], [])
+
+    def test_monitor_detects_second_occupied_socket(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.populate_monitor_proc(root)
+            self.write_fake_udp6_listener(root)
+            self.give_udp_socket(root, 102)
+            other = (root / "net" / "udp6").read_text().replace("12345", "67890")
+            (root / "net" / "udp").write_text(other)
+            self.give_udp_socket(root, 104, 67890)
+            self.assertEqual(node_ops.monitor_status(root)["status"], "occupied")
+            (root / "net" / "udp").unlink()
+            self.assertEqual(node_ops.monitor_status(root)["status"], "running")
+            (root / "net" / "udp6").unlink()
+            self.assertEqual(node_ops.monitor_status(root)["status"], "stopped")
+
+    def test_monitor_process_matching_is_precise_and_excludes_current_process(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.populate_monitor_proc(root)
+            self.write_fake_udp6_listener(root)
+            self.give_udp_socket(root, 102)
+            rows = node_ops.scan_monitor_processes(proc_root=root)
+            self.assertEqual([row["pid"] for row in rows], [101, 102])
+            self.assertEqual([row["kind"] for row in rows], ["shell", "python"])
+
+            status = node_ops.monitor_status(proc_root=root)
+            self.assertEqual(status["status"], "running")
+            self.assertEqual(status["monitor_pids"], [101, 102])
+            self.assertNotIn(os.getpid(), status["pids"])
+            self.assertNotIn(103, status["pids"])
+            self.assertNotIn(104, status["pids"])
+            self.assertNotIn(105, status["pids"])
+
+    def test_monitor_stop_signals_only_exact_route_monitor_processes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.populate_monitor_proc(root)
+            kill_calls = []
+
+            def fake_kill(pid, sig):
+                kill_calls.append((pid, sig))
+                shutil.rmtree(root / str(pid), ignore_errors=True)
+
+            payload, rc = node_ops.stop_monitor(
+                timeout=0.5,
+                proc_root=root,
+                killer=fake_kill,
+                sleeper=lambda _seconds: None,
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(payload["status"], "ok")
+            self.assertEqual(payload["signaled"], [101, 102])
+            self.assertEqual(kill_calls, [(101, signal.SIGTERM), (102, signal.SIGTERM)])
+            self.assertTrue((root / "103").exists())
+            self.assertTrue((root / "104").exists())
+            self.assertTrue((root / "105").exists())
+            self.assertTrue((root / str(os.getpid())).exists())
+
+    def test_monitor_stop_is_idempotent_and_does_not_touch_unrelated_python(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write_fake_cmdline(root, 201, "python3", "-c", "print('unrelated')")
+            kill_calls = []
+            payload, rc = node_ops.stop_monitor(
+                timeout=0.2,
+                proc_root=root,
+                killer=lambda pid, sig: kill_calls.append((pid, sig)),
+                sleeper=lambda _seconds: None,
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(payload["status"], "ok")
+            self.assertTrue(payload["already_stopped"])
+            self.assertEqual(payload["signaled"], [])
+            self.assertEqual(kill_calls, [])
+
+    def test_route_monitor_local_end_route_install_is_restart_safe(self):
+        script = (CONTROLLER_ROOT / "deployment" / "integration" / "route_monitor.sh").read_text(encoding="utf-8")
+        self.assertIn('end_route=(ip -6 route replace "$LOCATOR_PREFIX" encap seg6local action End dev lo)', script)
+
+    def test_run_integrate_help_includes_node_ops_commands(self):
+        result = subprocess.run(
+            ["sh", str(CONTROLLER_ROOT / "run_integrate.sh"), "--help"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("clear-srv6", result.stdout)
+        self.assertIn("monitor", result.stdout)
 
 
 class TestPlan2SplitValidation(unittest.TestCase):

@@ -37,8 +37,10 @@
 ## 4. 镜像包含内容
 
 - `/LEO_TE_Controller/integration/`、`/LEO_TE_Controller/throughput/`、`/LEO_TE_Controller/python_te_solver/`、`/LEO_TE_Controller/config/`（均直接取自当前 Git 仓库）
-- `/route_monitor.sh`（支持 `GROUND_CTRL` + `GROUND_SENDER_PREFIX=fc00:100::/32` 白名单放行，同时保留原有卫星 sender 严格校验）
-- `/demands_ext12.json` 与 `/demands_ext12_v3_tcp.json`（24 条流、95 Mbps、11 TCP / 13 UDP 示例业务）
+- `/route_monitor.sh`（支持 `GROUND_CTRL` + `GROUND_SENDER_PREFIX=fc00:100::/32` 白名单放行，同时保留原有卫星 sender 严格校验；本地 End 路由使用 `replace`，重复启动安全）
+- `/clear_srv6.sh`：仅精确清理主路由表与 table 6004 中的 `encap seg6` 策略路由，普通 IS-IS/直连/loopback 与 `seg6local` 本地 End 路由不受影响，输出 JSON 且幂等
+- `/monitor_6504.sh`：`status|stop|start` 管理 UDP 6504 `route_monitor.sh`，通过 `/proc/<pid>/cmdline` 精确匹配，不使用易误杀的 `pkill -f`
+- `/demands_ext12.json` 与 `/demands_ext12_v3_tcp.json`（24 条流、95 Mbps、11 TCP / 13 UDP 示例业务）；`/demands_v3.json` 是后者的同内容简短路径，便于现场手工输入
 
 ## 5. 双镜像一致性验证
 

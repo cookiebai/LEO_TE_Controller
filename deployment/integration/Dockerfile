@@ -26,10 +26,13 @@ COPY python_te_solver /LEO_TE_Controller/python_te_solver
 COPY config/controller.yaml /LEO_TE_Controller/config/controller.yaml
 COPY config/controller_integrate.yaml /LEO_TE_Controller/config/controller_integrate.yaml
 COPY deployment/integration/route_monitor.sh /route_monitor.sh
+COPY deployment/node-ops/clear_srv6.sh /clear_srv6.sh
+COPY deployment/node-ops/monitor_6504.sh /monitor_6504.sh
 COPY tests/fixtures/traffic_source_v3/demands_ext12.json /demands_ext12.json
 COPY tests/fixtures/traffic_source_v3/demands_ext12_v3_tcp.json /demands_ext12_v3_tcp.json
+COPY tests/fixtures/traffic_source_v3/demands_ext12_v3_tcp.json /demands_v3.json
 
-RUN chmod 0755 /route_monitor.sh /configure_node66.sh /LEO_TE_Controller/run_integrate.sh /LEO_TE_Controller/throughput/bin/* \
+RUN chmod 0755 /route_monitor.sh /clear_srv6.sh /monitor_6504.sh /configure_node66.sh /LEO_TE_Controller/run_integrate.sh /LEO_TE_Controller/throughput/bin/* \
     && PYTHONDONTWRITEBYTECODE=1 python3 -B -m py_compile \
          /LEO_TE_Controller/integration/benchmark_prepare_integrate.py \
          /LEO_TE_Controller/integration/benchmark_workflow_integrate.py \
@@ -37,6 +40,7 @@ RUN chmod 0755 /route_monitor.sh /configure_node66.sh /LEO_TE_Controller/run_int
          /LEO_TE_Controller/integration/lyapunov_solver_integrate.py \
          /LEO_TE_Controller/integration/manual_integrate.py \
          /LEO_TE_Controller/integration/network_fallback_integrate.py \
+         /LEO_TE_Controller/integration/node_ops_integrate.py \
          /LEO_TE_Controller/integration/policy_apply_integrate.py \
          /LEO_TE_Controller/integration/queue_agent_integrate.py \
          /LEO_TE_Controller/integration/queue_db_integrate.py \

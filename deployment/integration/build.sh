@@ -64,6 +64,9 @@ required_files=(
   "run_integrate.sh"
   "deployment/integration/Dockerfile"
   "deployment/integration/route_monitor.sh"
+  "deployment/node-ops/clear_srv6.sh"
+  "deployment/node-ops/monitor_6504.sh"
+  "integration/node_ops_integrate.py"
   "integration/benchmark_workflow_integrate.py"
   "integration/lsdb_integrate.py"
   "integration/manual_integrate.py"
@@ -87,7 +90,10 @@ done
 
 echo "[preflight] checking shell & Python syntax..."
 bash -n "${REPO_ROOT}/deployment/integration/route_monitor.sh"
+bash -n "${REPO_ROOT}/deployment/node-ops/clear_srv6.sh"
+bash -n "${REPO_ROOT}/deployment/node-ops/monitor_6504.sh"
 PYTHONDONTWRITEBYTECODE=1 python3 -B -m py_compile \
+  "${REPO_ROOT}/integration/node_ops_integrate.py" \
   "${REPO_ROOT}/integration/benchmark_prepare_integrate.py" \
   "${REPO_ROOT}/integration/benchmark_workflow_integrate.py" \
   "${REPO_ROOT}/integration/lsdb_integrate.py" \

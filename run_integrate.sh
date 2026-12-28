@@ -3,8 +3,11 @@
 set -eu
 ROOT=$(dirname "$(readlink -f "$0")")
 
+nodeop=
 case "${1:-help}" in
     root) printf '%s\n' "$ROOT"; exit 0 ;;
+    clear-srv6) module=node_ops_integrate; nodeop=clear-srv6 ;;
+    monitor) module=node_ops_integrate; nodeop=monitor ;;
     lsdb) module=lsdb_integrate ;;
     feeder-lsdb) module=feeder_lsdb_integrate ;;
     network) module=network_fallback_integrate ;;
@@ -19,10 +22,13 @@ case "${1:-help}" in
     benchmark-prepare) module=benchmark_prepare_integrate ;;
     manual) module=manual_integrate ;;
     help|-h|--help)
-        printf '%s\n' 'Usage: run_integrate.sh {root|lsdb|feeder-lsdb|network|queue|db|throughput|traffic|solve|publish|workflow|benchmark|benchmark-prepare|manual} [arguments...]'
+        printf '%s\n' 'Usage: run_integrate.sh {root|clear-srv6|monitor|lsdb|feeder-lsdb|network|queue|db|throughput|traffic|solve|publish|workflow|benchmark|benchmark-prepare|manual} [arguments...]'
         exit 0 ;;
     *) printf 'Unknown command: %s\n' "$1" >&2; exit 2 ;;
 esac
 shift
 export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
+if [ -n "$nodeop" ]; then
+    exec python3 "$ROOT/integration/$module.py" "$nodeop" "$@"
+fi
 exec python3 "$ROOT/integration/$module.py" "$@"

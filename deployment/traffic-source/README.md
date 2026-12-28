@@ -43,6 +43,7 @@
   cd /LEO_TE_Controller
   sh run_integrate.sh manual prepare --controller <地面站IP>
   ```
+- **节点运维极简命令**：双镜像均内置 `/clear_srv6.sh` 与 `/monitor_6504.sh`（0755），仅作为 `run_integrate.sh clear-srv6` / `run_integrate.sh monitor` 的零重复入口；在业务源容器误执行 `clear-srv6` 或无 6504 监听时同样安全幂等返回。
 
 ## 3. 一致性验证
 
