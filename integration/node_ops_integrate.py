@@ -255,16 +255,16 @@ def scan_udp_port_entries(proc_root="/proc", port=MONITOR_PORT):
     return entries
 
 
-def socket_owner_pids(proc_root, inodes):
-    wanted = {f"socket:[{inode}]" for inode in inodes if inode}
+def socket_owners_by_inode(proc_root, inodes):
+    wanted = {f"socket:[{inode}]": inode for inode in inodes if inode}
+    owners = {inode: set() for inode in wanted.values()}
     if not wanted:
-        return []
-    owners = set()
+        return owners
     root = Path(proc_root)
     try:
         processes = list(os.scandir(root))
     except OSError:
-        return []
+        return owners
     for process in processes:
         if not process.name.isdigit():
             continue
@@ -279,19 +279,30 @@ def socket_owner_pids(proc_root, inodes):
             except OSError:
                 continue
             if target in wanted:
-                owners.add(int(process.name))
-                break
-    return sorted(owners)
+                owners[wanted[target]].add(int(process.name))
+    return owners
 
 
 def monitor_status(proc_root="/proc", port=MONITOR_PORT):
     entries = scan_udp_port_entries(proc_root=proc_root, port=port)
-    socket_pids = socket_owner_pids(proc_root, [entry["inode"] for entry in entries])
+    owners = socket_owners_by_inode(proc_root, [entry["inode"] for entry in entries])
+    socket_pids = sorted(set().union(*owners.values()))
     monitor_rows = scan_monitor_processes(proc_root=proc_root, port=port)
     monitor_pids = [row["pid"] for row in monitor_rows]
+    # The launcher execs the IPv6 Python receiver. Verify every socket owner
+    # so a stale shell or a second, unrelated socket cannot imply readiness.
+    receivers = {row["pid"] for row in monitor_rows if row["kind"] == "python"}
+    state = "stopped"
+    if entries:
+        state = "running"
+        for entry in entries:
+            pids = owners.get(entry["inode"])
+            if entry["family"] != "udp6" or not pids or not pids.issubset(receivers):
+                state = "occupied"
+                break
     all_pids = sorted(set(socket_pids) | set(monitor_pids))
     return {
-        "status": "running" if entries else "stopped",
+        "status": state,
         "action": "status",
         "port": port,
         "pids": all_pids,
@@ -408,41 +419,43 @@ def log_has_listen_since(log_path, offset):
 
 def wait_for_monitor_ready(log_path, offset, timeout, proc_root="/proc", port=MONITOR_PORT, sleeper=time.sleep):
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if log_has_listen_since(log_path, offset) and port_in_use(proc_root=proc_root, port=port):
-            return True
+    while True:
+        if log_has_listen_since(log_path, offset):
+            status = monitor_status(proc_root=proc_root, port=port)
+            if status["status"] == "running":
+                return status
+        if time.monotonic() >= deadline:
+            return None
         sleeper(0.05)
-    return log_has_listen_since(log_path, offset) and port_in_use(proc_root=proc_root, port=port)
 
 
 def start_monitor(timeout=8.0, proc_root="/proc", port=MONITOR_PORT,
                   route_monitor_path=ROUTE_MONITOR_PATH, log_path=None,
                   popen_factory=subprocess.Popen, sleeper=time.sleep):
     log_path = log_path or os.environ.get("LOG", MONITOR_LOG)
-    existing_rows = scan_monitor_processes(proc_root=proc_root, port=port)
-    if port_in_use(proc_root=proc_root, port=port):
-        if existing_rows:
-            status = monitor_status(proc_root=proc_root, port=port)
-            status.update({"action": "start", "already_running": True, "started": False})
-            return status, 0
-        return {
+    current = monitor_status(proc_root=proc_root, port=port)
+    if current["status"] == "running":
+        current.update({"action": "start", "already_running": True, "started": False})
+        return current, 0
+    if current["status"] == "occupied":
+        current.update({
             "status": "error",
             "action": "start",
-            "port": port,
             "started": False,
-            "error": "UDP port is occupied by a non-route_monitor process; refusing to replace it",
-        }, 1
+            "error": "UDP port owner is unrelated or unverified; refusing to replace it",
+        })
+        return current, 1
 
-    if existing_rows:
-        if wait_for_monitor_ready(log_path, 0, timeout, proc_root=proc_root, port=port, sleeper=sleeper):
-            status = monitor_status(proc_root=proc_root, port=port)
+    if current["monitor_pids"]:
+        status = wait_for_monitor_ready(log_path, 0, timeout, proc_root=proc_root, port=port, sleeper=sleeper)
+        if status:
             status.update({"action": "start", "already_running": True, "started": False})
             return status, 0
         return {
             "status": "error",
             "action": "start",
             "port": port,
-            "monitor_pids": [row["pid"] for row in existing_rows],
+            "monitor_pids": current["monitor_pids"],
             "error": "route_monitor process exists but UDP port did not become ready",
         }, 1
 
@@ -477,8 +490,8 @@ def start_monitor(timeout=8.0, proc_root="/proc", port=MONITOR_PORT,
             "error": str(exc),
         }, 1
 
-    if wait_for_monitor_ready(log_path, offset, timeout, proc_root=proc_root, port=port, sleeper=sleeper):
-        status = monitor_status(proc_root=proc_root, port=port)
+    status = wait_for_monitor_ready(log_path, offset, timeout, proc_root=proc_root, port=port, sleeper=sleeper)
+    if status:
         status.update({
             "action": "start",
             "already_running": False,

@@ -521,11 +521,64 @@ class TestNodeOpsIntegrate(unittest.TestCase):
             encoding="utf-8",
         )
 
+    @staticmethod
+    def give_udp_socket(root, pid, inode=12345):
+        fd = Path(root) / str(pid) / "fd"
+        fd.mkdir(exist_ok=True)
+        (fd / str(inode)).symlink_to(f"socket:[{inode}]")
+
+    def test_monitor_occupied_when_socket_owner_cannot_be_verified(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.populate_monitor_proc(root)
+            self.write_fake_udp6_listener(root)
+            self.assertEqual(node_ops.monitor_status(root)["status"], "occupied")
+            self.give_udp_socket(root, 104)
+            status = node_ops.monitor_status(root)
+            self.assertEqual(status["status"], "occupied")
+            self.assertEqual(status["socket_pids"], [104])
+            self.assertEqual(status["monitor_pids"], [101, 102])
+            launch = unittest.mock.Mock()
+            reply, rc = node_ops.start_monitor(proc_root=root, popen_factory=launch)
+            self.assertNotEqual(rc, 0)
+            self.assertFalse(reply["started"])
+            launch.assert_not_called()
+
+    def test_monitor_rejects_unrelated_listener_even_with_listen_log(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write_fake_cmdline(root, 104, "python3", "other.py")
+            self.write_fake_udp6_listener(root)
+            self.give_udp_socket(root, 104)
+            log = root / "receiver.log"
+            log.write_text("LISTEN port=6504\n")
+            self.assertEqual(node_ops.monitor_status(root)["status"], "occupied")
+            self.assertFalse(node_ops.wait_for_monitor_ready(log, 0, 0, proc_root=root))
+            payload, rc = node_ops.stop_monitor(proc_root=root, killer=self.fail)
+            self.assertNotEqual(rc, 0)
+            self.assertEqual(payload["signaled"], [])
+
+    def test_monitor_detects_second_occupied_socket(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.populate_monitor_proc(root)
+            self.write_fake_udp6_listener(root)
+            self.give_udp_socket(root, 102)
+            other = (root / "net" / "udp6").read_text().replace("12345", "67890")
+            (root / "net" / "udp").write_text(other)
+            self.give_udp_socket(root, 104, 67890)
+            self.assertEqual(node_ops.monitor_status(root)["status"], "occupied")
+            (root / "net" / "udp").unlink()
+            self.assertEqual(node_ops.monitor_status(root)["status"], "running")
+            (root / "net" / "udp6").unlink()
+            self.assertEqual(node_ops.monitor_status(root)["status"], "stopped")
+
     def test_monitor_process_matching_is_precise_and_excludes_current_process(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.populate_monitor_proc(root)
             self.write_fake_udp6_listener(root)
+            self.give_udp_socket(root, 102)
             rows = node_ops.scan_monitor_processes(proc_root=root)
             self.assertEqual([row["pid"] for row in rows], [101, 102])
             self.assertEqual([row["kind"] for row in rows], ["shell", "python"])
